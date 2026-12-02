@@ -1,0 +1,1817 @@
+using Cysharp.Threading.Tasks;
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using CP;
+using Sekai.ApiData;
+using Sekai.UI;
+using UnityEngine;
+using UnityEngine.Events;
+
+namespace Sekai
+{
+	public class ScreenLayerLiveCostumeSelect : ScreenLayer
+	{
+		public enum CostumePage
+		{
+			Body,
+			Accessory,
+			Hair
+		}
+
+		public enum StepType
+		{
+			CostumeSelect,
+			ColorSelect
+		}
+
+		public enum RefreshType
+		{
+			Initialize,
+			ChangeParts
+		}
+
+		public enum SelectMode
+		{
+			Wear,
+			TryOn
+		}
+
+		public struct EditData
+		{
+			public int AccessoryLiveCostumeId { get; set; }
+
+			public int BodyLiveCostumeId { get; set; }
+
+			public int HairLiveCostumeId { get; set; }
+		}
+
+		public class BootData
+		{
+			public int CharacterId { get; set; }
+
+			public UnitType UnitType { get; set; }
+
+			public CostumePartType CostumePartType { get; set; }
+
+			public bool IsMVOnlyDeckEdit { get; set; }
+
+			public int MVOnlyDeckMemberIndex { get; set; }
+
+			public CostumePage StartPage
+			{
+				get
+				{
+					CostumePartType costumePartType = CostumePartType;
+					return (costumePartType + -1 == CostumePartType.undefined) ? CostumePage.Accessory : ((CostumePage)((((costumePartType + -1 == CostumePartType.body) ? 1 : 0) & 1) << 1));
+				}
+			}
+		}
+
+		private const int DATA_MAP_CHUNKED_COUNT_PER_FRAME = 2048;
+
+		[global::UnityEngine.SerializeField]
+		protected global::Sekai.UI.CostumeSelectView costumeSelectView;
+
+		[global::UnityEngine.SerializeField]
+		private global::Sekai.UI.CostumeSelectInfoView infoView;
+
+		[global::UnityEngine.SerializeField]
+		private UIParts3DCharacterViewer characterViewer;
+
+		[global::UnityEngine.SerializeField]
+		private global::UnityEngine.RectTransform extentionColliderParent;
+
+		[global::UnityEngine.SerializeField]
+		private TweenRotation newIconMasterTween;
+
+		[global::UnityEngine.SerializeField]
+		private global::UnityEngine.RectTransform topContentRoot;
+
+		[global::UnityEngine.SerializeField]
+		private global::UnityEngine.RectTransform rightContentRoot;
+
+		[global::UnityEngine.SerializeField]
+		private global::UnityEngine.RectTransform bottomContentRoot;
+
+		[global::UnityEngine.SerializeField]
+		private global::UnityEngine.RectTransform windowRoot;
+
+		[global::UnityEngine.SerializeField]
+		private global::Sekai.UI.CustomButton decideButton;
+
+		[global::UnityEngine.SerializeField]
+		private CostumeSelectMVSettings mvSettings;
+
+		[global::UnityEngine.SerializeField]
+		private UIPartsSortOrder sortOrder;
+
+		[global::UnityEngine.SerializeField]
+		private global::Sekai.UI.CostumeSelectSortDropdown sortDropdown;
+
+		[global::UnityEngine.SerializeField]
+		private UIPartsToggle tryOnToggle;
+
+		[global::UnityEngine.SerializeField]
+		private global::UnityEngine.GameObject tryOnBackGround;
+
+		private MasterGameCharacter masterCharacter;
+
+		private UserCharacterCostume3D userCharacterCostume3D;
+
+		private global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> accessoryList;
+
+		private global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> bodyList;
+
+		private global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> hairList;
+
+		private global::System.Collections.Generic.Dictionary<int, global::Sekai.CostumeSelectCell.ViewData> bodyAllMap;
+
+		private global::System.Collections.Generic.Dictionary<int, global::Sekai.CostumeSelectCell.ViewData> accessoryAllMap;
+
+		private global::System.Collections.Generic.Dictionary<int, global::Sekai.CostumeSelectCell.ViewData> hairAllMap;
+
+		private readonly global::Sekai.UI.CostumeSelectViewUseCase viewUseCase = new global::Sekai.UI.CostumeSelectViewUseCase();
+
+		private CostumePage _currentPage;
+
+		private EditData backupEditData;
+
+		private UnitType selectUnitType;
+
+		private global::Sekai.UI.CostumeSelectSortDropdown.CostumeSortKey _sortKey;
+
+		private SelectMode currentSelectMode;
+
+		private int? cachedTryOnBodyColorIndex;
+
+		private int? cachedTryOnHeadColorIndex;
+
+		private CostumeSelectSortOrder _costumeSelectSortOrder = new CostumeSelectSortOrder();
+
+		private MasterCostume3DDataModel _bodyCostume;
+
+		private MasterCostume3DDataModel _headCostume;
+
+		private MasterCostume3DDataModel _hairCostume;
+
+		private BootData _bootData;
+
+		private bool IsTryOn => currentSelectMode == SelectMode.TryOn;
+
+		protected override void OnBoot(BootArgBase bootArg)
+		{
+			UIParts3DCharacterViewer uIParts3DCharacterViewer = characterViewer;
+			uIParts3DCharacterViewer.Hold = true;
+			uIParts3DCharacterViewer.Initialize(Model3DViewerType.CostumeSelect, isResizeScreenContentSize: false);
+			_currentPage = CostumePage.Body;
+			backupEditData = default;
+			if (ScreenManager.Instance.BootArgObject != null)
+			{
+				object bootArgObject = ScreenManager.Instance.BootArgObject;
+				if (bootArgObject != null && bootArgObject is BootData)
+				{
+					BootData bootData = bootArgObject as BootData;
+					object bootArgObject2 = ScreenManager.Instance.BootArgObject;
+					if (bootArgObject2 != null)
+					{
+						_bootData = bootArgObject2 as BootData;
+						if (bootArgObject2 is BootData)
+						{
+							BootData bootData2 = bootArgObject2 as BootData;
+						}
+					}
+					else
+					{
+						_bootData = null;
+					}
+					CostumePartType costumePartType = _bootData.CostumePartType;
+					_currentPage = ((costumePartType + -1 == CostumePartType.undefined) ? CostumePage.Accessory : ((CostumePage)((((costumePartType + -1 == CostumePartType.body) ? 1 : 0) & 1) << 1)));
+					Setup(global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.Instance.GetMasterGameCharacter(_bootData.CharacterId), _bootData.UnitType);
+					ScreenManager.Instance.BootArgObject = null;
+				}
+			}
+			bool flag = CostumeUtility.IsChangeableUnit(masterCharacter);
+			global::UnityEngine.GameObject gameObject = mvSettings.gameObject;
+			if (flag)
+			{
+				gameObject.SetActive(value: true);
+				BootData bootData3 = _bootData;
+				mvSettings.Setup(masterCharacter, selectUnitType, mvOnlyDeckMemberIndex: bootData3.MVOnlyDeckMemberIndex, isMVOnlyDeckEdit: bootData3.IsMVOnlyDeckEdit);
+			}
+			else
+			{
+				gameObject.SetActive(value: false);
+				mvSettings.SetEnableSubmit(enable: false);
+			}
+			StartCoroutine(CreateCostumeAllMap(selectUnitType, ScreenBootDone));
+		}
+
+		private global::System.Collections.IEnumerator CreateCostumeAllMap(UnitType availableUnit, global::System.Action onFinished)
+		{
+			bodyAllMap = new global::System.Collections.Generic.Dictionary<int, global::Sekai.CostumeSelectCell.ViewData>();
+			accessoryAllMap = new global::System.Collections.Generic.Dictionary<int, global::Sekai.CostumeSelectCell.ViewData>();
+			hairAllMap = new global::System.Collections.Generic.Dictionary<int, global::Sekai.CostumeSelectCell.ViewData>();
+			int index = 0;
+			MasterGameCharacter masterGameCharacter = masterCharacter;
+			foreach (MasterCostume3D item in viewUseCase.GetFilteredMasterCostume3D(masterGameCharacter.id, availableUnit))
+			{
+				CostumePartType costumePartType = item.CostumePartType;
+				if (costumePartType != CostumePartType.head)
+				{
+					if (costumePartType == CostumePartType.body)
+					{
+						if (!bodyAllMap.ContainsKey(item.costume3dGroupId))
+						{
+							CostumeSelectCell.ViewData value = new CostumeSelectCell.ViewData();
+							bodyAllMap.Add(item.costume3dGroupId, value);
+						}
+						bodyAllMap[item.costume3dGroupId].AddLiveCostume(new MasterCostume3DDataModel(item));
+						costumePartType = item.CostumePartType;
+						if (costumePartType == CostumePartType.head)
+						{
+							goto IL_03c8;
+						}
+					}
+					goto IL_04fa;
+				}
+				IL_03c8:
+				if (!accessoryAllMap.ContainsKey(item.costume3dGroupId))
+				{
+					CostumeSelectCell.ViewData value2 = new CostumeSelectCell.ViewData();
+					accessoryAllMap.Add(item.costume3dGroupId, value2);
+				}
+				accessoryAllMap[item.costume3dGroupId].AddLiveCostume(new MasterCostume3DDataModel(item));
+				costumePartType = item.CostumePartType;
+				IL_04fa:
+				if (costumePartType == CostumePartType.hair)
+				{
+					if (!hairAllMap.ContainsKey(item.costume3dGroupId))
+					{
+						CostumeSelectCell.ViewData value3 = new CostumeSelectCell.ViewData();
+						hairAllMap.Add(item.costume3dGroupId, value3);
+					}
+					hairAllMap[item.costume3dGroupId].AddLiveCostume(new MasterCostume3DDataModel(item));
+				}
+				int num = index;
+				index = num + 1;
+				if ((((num & 0x7FF) + 1) & 0x7FF) == 0)
+				{
+					yield return null;
+				}
+			}
+			SetCompatibleIds();
+			onFinished?.Invoke();
+		}
+
+		private void RefreshList()
+		{
+			RefreshItemCostumeList(_currentPage);
+			if (currentSelectMode != SelectMode.TryOn)
+			{
+				SetSelectedBodyCostume(viewUseCase.SelectedBodyCostume.SelectCostume.Id);
+				SetSelectedAccessoryCostume(viewUseCase.SelectedAccessoryCostume.SelectCostume.Id);
+				SetSelectedHairCostume(viewUseCase.SelectedHairCostume.SelectCostume.Id);
+				InitialzeSelectedColors();
+			}
+			CreateListView();
+		}
+
+		private void RefreshScreen()
+		{
+			UpdateData();
+			if (currentSelectMode != SelectMode.TryOn)
+			{
+				InitializeModelCostume();
+			}
+			RefreshList();
+		}
+
+		private void UpdateData()
+		{
+			foreach (global::System.Collections.Generic.KeyValuePair<int, global::Sekai.CostumeSelectCell.ViewData> item in bodyAllMap)
+			{
+				item.Value.UpdateData();
+			}
+			foreach (global::System.Collections.Generic.KeyValuePair<int, global::Sekai.CostumeSelectCell.ViewData> item2 in accessoryAllMap)
+			{
+				item2.Value.UpdateData();
+			}
+			foreach (global::System.Collections.Generic.KeyValuePair<int, global::Sekai.CostumeSelectCell.ViewData> item3 in hairAllMap)
+			{
+				item3.Value.UpdateData();
+			}
+		}
+
+		private void Setup(MasterGameCharacter master, UnitType unitType)
+		{
+			masterCharacter = master;
+			selectUnitType = unitType;
+			MasterGameCharacterUnit characterUnit = global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.Instance.GetMasterGameCharacterUnit(master.id, unitType);
+			characterViewer.OnChangeModel = (CharacterModelRenderStudio studio) =>
+			{
+				studio.PlayMotion(characterUnit, Model3dMotionType.Costume, resetSpringBone: true, forceUpdate: false);
+			};
+		}
+
+		protected override void OnInitComponent()
+		{
+			UIParts3DCharacterViewer uIParts3DCharacterViewer = characterViewer;
+			currentSelectMode = SelectMode.Wear;
+			uIParts3DCharacterViewer.SetupExtentionColliderParent(extentionColliderParent);
+			viewUseCase.ResetAll();
+			InitializeModelCostume();
+			CreateItemCostumeList();
+			SelectDefaultCostume();
+			InitialzeSelectedColors();
+			InitSelectView();
+			CreateListView();
+			SetCallback();
+			UpdateDecideButtonView();
+			UpdateTryOnButton();
+			UpdateTryOnBackGround();
+			UpdateSelectedCostumeInfo();
+		}
+
+		private void SetCallback()
+		{
+			UIPartsSortOrder uIPartsSortOrder = sortOrder;
+			uIPartsSortOrder.Setup(uIPartsSortOrder.SortOrderBy, OnClickSortOrder);
+			sortDropdown.Setup(_sortKey, OnSortCallBack);
+			tryOnToggle.OnToggleOn = SwitchTryOn;
+			tryOnToggle.OnToggleOff = SwitchWear;
+			decideButton.onClick.RemoveAllListeners();
+			decideButton.onClick.AddListener(OnClickDecideButton);
+		}
+
+		private void InitSelectView()
+		{
+			costumeSelectView.OnSelectedIndexChanged = OnTabSelectIndexChanged;
+			global::Sekai.UI.CostumeSelectView.SelectViewData selectViewData = new global::Sekai.UI.CostumeSelectView.SelectViewData();
+			selectViewData.CostumePage = _currentPage;
+			costumeSelectView.OnInit(selectViewData);
+		}
+
+		private void SelectDefaultCostume()
+		{
+			SetSelectedBodyCostume(userCharacterCostume3D.bodyCostume3dId);
+			SetSelectedAccessoryCostume(userCharacterCostume3D.headCostume3dId);
+			SetSelectedHairCostume(userCharacterCostume3D.hairCostume3dId);
+			viewUseCase.SetSelectedCostume(_currentPage);
+		}
+
+		private void SwitchTryOn()
+		{
+			currentSelectMode = SelectMode.TryOn;
+			SetSelectingCostume();
+			RefreshItemCostumeList(_currentPage);
+			switch (_currentPage)
+			{
+			case CostumePage.Body:
+				cachedTryOnBodyColorIndex = null;
+				break;
+			case CostumePage.Accessory:
+				cachedTryOnHeadColorIndex = null;
+				break;
+			}
+			costumeSelectView.RefreshScroller();
+			UpdateTryOnButton();
+			UpdateDecideButtonView();
+			UpdateTryOnBackGround();
+		}
+
+		private void SwitchWear()
+		{
+			currentSelectMode = SelectMode.Wear;
+			SelectDefaultCostume();
+			SetColorSelectDefault(viewUseCase.SelectedCostumeData);
+			SetSelectingCostume();
+			RefreshItemCostumeList(_currentPage);
+			UpdateDecideButtonView();
+			RefreshModel(RefreshType.ChangeParts);
+			costumeSelectView.RefreshScroller(resetContentPosition: false);
+			UpdateSelectedCostumeInfo();
+			UpdateTryOnButton();
+			UpdateTryOnBackGround();
+		}
+
+		public bool GetIgnoreFixCostumeAPI()
+		{
+			return mvSettings.IgnoreFixCostumeUserData;
+		}
+
+		private void OnSortCallBack(global::Sekai.UI.CostumeSelectSortDropdown.CostumeSortKey sortKey)
+		{
+			if (_sortKey != sortKey)
+			{
+				_sortKey = sortKey;
+				RefreshList();
+			}
+		}
+
+		private void OnClickSortOrder(SortOrderBy sortOrderType)
+		{
+			RefreshList();
+		}
+
+		private void InitializeModelCostume()
+		{
+			if (_bootData.IsMVOnlyDeckEdit)
+			{
+				this.userCharacterCostume3D = GetMVOnlyCharacterCostume3D();
+				UserCharacterCostume3D userCharacterCostume3D = this.userCharacterCostume3D;
+				if (userCharacterCostume3D == null || userCharacterCostume3D.bodyCostume3dId == 0 || userCharacterCostume3D.hairCostume3dId == 0)
+				{
+					UserDataManager instance = global::CP.SingletonMonoBehaviour<global::Sekai.UserDataManager>.Instance;
+					MasterGameCharacter masterGameCharacter = masterCharacter;
+					this.userCharacterCostume3D = instance.GetCharacterCostume3D(masterGameCharacter.id, selectUnitType);
+				}
+			}
+			else
+			{
+				UserDataManager instance2 = global::CP.SingletonMonoBehaviour<global::Sekai.UserDataManager>.Instance;
+				MasterGameCharacter masterGameCharacter2 = masterCharacter;
+				this.userCharacterCostume3D = instance2.GetCharacterCostume3D(masterGameCharacter2.id, selectUnitType);
+			}
+			UserCharacterCostume3D userCharacterCostume3D2 = this.userCharacterCostume3D;
+			if (userCharacterCostume3D2 != null)
+			{
+				int headCostume3dId = userCharacterCostume3D2.headCostume3dId;
+				backupEditData.AccessoryLiveCostumeId = headCostume3dId;
+				int hairCostume3dId = userCharacterCostume3D2.hairCostume3dId;
+				int bodyCostume3dId = userCharacterCostume3D2.bodyCostume3dId;
+				backupEditData.BodyLiveCostumeId = bodyCostume3dId;
+				backupEditData.HairLiveCostumeId = hairCostume3dId;
+				SetSelectingCostume();
+			}
+			else
+			{
+				global::CP.LogUtility.LogError("userCharacterLiveCostume is null");
+			}
+		}
+
+		private UserCharacterCostume3D GetMVOnlyCharacterCostume3D()
+		{
+			UserCharacterCostume3D userCharacterCostume3D = new UserCharacterCostume3D();
+			MVOnlyDeckCacheData mVOnlyDeckCacheData = MVOnlyDeckCacheData.LoadFromStorage();
+			BootData bootData = _bootData;
+			MVOnlyDeckCostumeLocalData[] mVOnlyDeckCostumeDatas = mVOnlyDeckCacheData.MVOnlyDeckCostumeDatas;
+			int mVOnlyDeckMemberIndex = bootData.MVOnlyDeckMemberIndex;
+			if ((uint)mVOnlyDeckMemberIndex >= (uint)mVOnlyDeckCostumeDatas.Length)
+			{
+				throw new global::System.IndexOutOfRangeException();
+			}
+			MVOnlyDeckFixCostumeLocalData mVOnlyDeckFixCostume = mVOnlyDeckCacheData.MVOnlyDeckFixCostume;
+			if (mVOnlyDeckFixCostume == null)
+			{
+				throw new global::System.NullReferenceException();
+			}
+			MVOnlyDeckCostumeLocalData mVOnlyDeckCostumeLocalData = mVOnlyDeckCostumeDatas[mVOnlyDeckMemberIndex];
+			if (mVOnlyDeckFixCostume.IsValid)
+			{
+				MVOnlyDeckFixCostumeLocalData mVOnlyDeckFixCostume2 = mVOnlyDeckCacheData.MVOnlyDeckFixCostume;
+				if (mVOnlyDeckCostumeLocalData.UnitType != mVOnlyDeckFixCostume2.UnitType)
+				{
+					BootData bootData2 = _bootData;
+					if (mVOnlyDeckFixCostume2.characterId == bootData2.CharacterId)
+					{
+						UserDataManager instance = global::CP.SingletonMonoBehaviour<global::Sekai.UserDataManager>.Instance;
+						BootData bootData3 = _bootData;
+						return instance.GetCharacterCostume3D(bootData3.CharacterId, mVOnlyDeckCacheData.MVOnlyDeckFixCostume.UnitType);
+					}
+				}
+			}
+			userCharacterCostume3D.bodyCostume3dId = mVOnlyDeckCostumeLocalData.bodyCostume3dId;
+			int headCostume3dId = mVOnlyDeckCostumeLocalData.headCostume3dId;
+			int hairCostume3dId = mVOnlyDeckCostumeLocalData.hairCostume3dId;
+			userCharacterCostume3D.headCostume3dId = headCostume3dId;
+			userCharacterCostume3D.hairCostume3dId = hairCostume3dId;
+			BootData bootData4 = _bootData;
+			userCharacterCostume3D.characterId = bootData4.CharacterId;
+			userCharacterCostume3D.unit = bootData4.UnitType.ToString();
+			return userCharacterCostume3D;
+		}
+
+		private void SetSelectingCostume()
+		{
+			global::Sekai.UI.CostumeSelectViewUseCase costumeSelectViewUseCase = viewUseCase;
+			ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect;
+			MasterCostume3DDataModel masterCostume3DDataModel;
+			if (costumeSelectViewUseCase == null)
+			{
+				screenLayerLiveCostumeSelect = this;
+				masterCostume3DDataModel = new MasterCostume3DDataModel(userCharacterCostume3D.bodyCostume3dId);
+			}
+			else
+			{
+				CostumeSelectCell.ViewData selectedBodyCostume = costumeSelectViewUseCase.SelectedBodyCostume;
+				if (selectedBodyCostume == null)
+				{
+					screenLayerLiveCostumeSelect = this;
+					masterCostume3DDataModel = new MasterCostume3DDataModel(userCharacterCostume3D.bodyCostume3dId);
+				}
+				else
+				{
+					masterCostume3DDataModel = selectedBodyCostume.DefautCostume;
+					if (masterCostume3DDataModel == null)
+					{
+						screenLayerLiveCostumeSelect = ((costumeSelectViewUseCase != null) ? this : null);
+						masterCostume3DDataModel = new MasterCostume3DDataModel(userCharacterCostume3D.bodyCostume3dId);
+					}
+					else
+					{
+						screenLayerLiveCostumeSelect = ((costumeSelectViewUseCase != null) ? this : null);
+					}
+				}
+			}
+			screenLayerLiveCostumeSelect._bodyCostume = masterCostume3DDataModel;
+			global::Sekai.UI.CostumeSelectViewUseCase costumeSelectViewUseCase2 = viewUseCase;
+			ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect2;
+			MasterCostume3DDataModel masterCostume3DDataModel2;
+			if (costumeSelectViewUseCase2 == null)
+			{
+				screenLayerLiveCostumeSelect2 = this;
+				masterCostume3DDataModel2 = new MasterCostume3DDataModel(userCharacterCostume3D.headCostume3dId);
+			}
+			else
+			{
+				CostumeSelectCell.ViewData selectedAccessoryCostume = costumeSelectViewUseCase2.SelectedAccessoryCostume;
+				if (selectedAccessoryCostume == null)
+				{
+					screenLayerLiveCostumeSelect2 = this;
+					masterCostume3DDataModel2 = new MasterCostume3DDataModel(userCharacterCostume3D.headCostume3dId);
+				}
+				else
+				{
+					masterCostume3DDataModel2 = selectedAccessoryCostume.DefautCostume;
+					if (masterCostume3DDataModel2 == null)
+					{
+						screenLayerLiveCostumeSelect2 = ((costumeSelectViewUseCase2 != null) ? this : null);
+						masterCostume3DDataModel2 = new MasterCostume3DDataModel(userCharacterCostume3D.headCostume3dId);
+					}
+					else
+					{
+						screenLayerLiveCostumeSelect2 = ((costumeSelectViewUseCase2 != null) ? this : null);
+					}
+				}
+			}
+			screenLayerLiveCostumeSelect2._headCostume = masterCostume3DDataModel2;
+			global::Sekai.UI.CostumeSelectViewUseCase costumeSelectViewUseCase3 = viewUseCase;
+			ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect3;
+			MasterCostume3DDataModel masterCostume3DDataModel3;
+			if (costumeSelectViewUseCase3 == null)
+			{
+				screenLayerLiveCostumeSelect3 = this;
+				masterCostume3DDataModel3 = new MasterCostume3DDataModel(userCharacterCostume3D.hairCostume3dId);
+			}
+			else
+			{
+				CostumeSelectCell.ViewData selectedHairCostume = costumeSelectViewUseCase3.SelectedHairCostume;
+				if (selectedHairCostume == null)
+				{
+					screenLayerLiveCostumeSelect3 = this;
+					masterCostume3DDataModel3 = new MasterCostume3DDataModel(userCharacterCostume3D.hairCostume3dId);
+				}
+				else
+				{
+					masterCostume3DDataModel3 = selectedHairCostume.DefautCostume;
+					if (masterCostume3DDataModel3 == null)
+					{
+						screenLayerLiveCostumeSelect3 = ((costumeSelectViewUseCase3 != null) ? this : null);
+						masterCostume3DDataModel3 = new MasterCostume3DDataModel(userCharacterCostume3D.hairCostume3dId);
+					}
+					else
+					{
+						screenLayerLiveCostumeSelect3 = ((costumeSelectViewUseCase3 != null) ? this : null);
+					}
+				}
+			}
+			screenLayerLiveCostumeSelect3._hairCostume = masterCostume3DDataModel3;
+		}
+
+		private void CreateItemCostumeList()
+		{
+			SortBodyCostume(_sortKey, sortOrder.SortOrderBy);
+			SortHeadCostume(_sortKey, sortOrder.SortOrderBy);
+			SortHairCostume(_sortKey, sortOrder.SortOrderBy);
+		}
+
+		private void RefreshItemCostumeList(CostumePage currentPage)
+		{
+			switch (currentPage)
+			{
+			case CostumePage.Body:
+				SortBodyCostume(_sortKey, sortOrder.SortOrderBy);
+				return;
+			case CostumePage.Accessory:
+				SortHeadCostume(_sortKey, sortOrder.SortOrderBy);
+				return;
+			case CostumePage.Hair:
+				SortHairCostume(_sortKey, sortOrder.SortOrderBy);
+				return;
+			}
+			global::CP.LogUtility.LogError($"想定外のCostumePageです : {currentPage}");
+		}
+
+		private void SortBodyCostume(global::Sekai.UI.CostumeSelectSortDropdown.CostumeSortKey sortKey, SortOrderBy sortOrder)
+		{
+			UserCharacterCostume3D userCharacterCostume3D = this.userCharacterCostume3D;
+			bodyList = _costumeSelectSortOrder.SortCostumes(sortKey, bodyAllMap, CostumePartType.body, sortOrder, userCharacterCostume3D.bodyCostume3dId, _headCostume, _hairCostume);
+			CreateBodyCostumeColorData();
+		}
+
+		private void CreateBodyCostumeColorData()
+		{
+			global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> list = bodyList;
+			if (list.Count < 1)
+			{
+				return;
+			}
+			foreach (CostumeSelectCell.ViewData item in list)
+			{
+				global::System.Collections.Generic.List<global::Sekai.UI.CostumeSelectColorCell.ViewData> colors = item.Colors;
+				int count = colors.Count;
+				colors.Clear();
+				foreach (MasterCostume3DDataModel item2 in item.Costumes.OrderBy((MasterCostume3DDataModel x) => x.ColorId))
+				{
+					global::Sekai.UI.CostumeSelectColorCell.ViewData viewData = new global::Sekai.UI.CostumeSelectColorCell.ViewData();
+					viewData.MasterData = item2;
+					viewData.UserData = global::CP.SingletonMonoBehaviour<global::Sekai.UserDataManager>.Instance.GetCostume3DStatus(item2.Id);
+					item.Colors.Add(viewData);
+				}
+			}
+		}
+
+		private void SortHeadCostume(global::Sekai.UI.CostumeSelectSortDropdown.CostumeSortKey sortKey, SortOrderBy sortOrder)
+		{
+			UserCharacterCostume3D userCharacterCostume3D = this.userCharacterCostume3D;
+			accessoryList = _costumeSelectSortOrder.SortCostumes(sortKey, accessoryAllMap, CostumePartType.head, sortOrder, userCharacterCostume3D.headCostume3dId, _bodyCostume, _hairCostume);
+			CreateAccessoryCostumeColorData();
+		}
+
+		private void CreateAccessoryCostumeColorData()
+		{
+			global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> list = accessoryList;
+			if (list.Count < 1)
+			{
+				return;
+			}
+			foreach (CostumeSelectCell.ViewData item in list)
+			{
+				global::System.Collections.Generic.List<global::Sekai.UI.CostumeSelectColorCell.ViewData> colors = item.Colors;
+				int count = colors.Count;
+				colors.Clear();
+				foreach (MasterCostume3DDataModel item2 in item.Costumes.OrderBy((MasterCostume3DDataModel x) => x.ColorId))
+				{
+					global::Sekai.UI.CostumeSelectColorCell.ViewData viewData = new global::Sekai.UI.CostumeSelectColorCell.ViewData();
+					viewData.MasterData = item2;
+					viewData.UserData = global::CP.SingletonMonoBehaviour<global::Sekai.UserDataManager>.Instance.GetCostume3DStatus(item2.Id);
+					item.Colors.Add(viewData);
+				}
+			}
+		}
+
+		private void SortHairCostume(global::Sekai.UI.CostumeSelectSortDropdown.CostumeSortKey sortKey, SortOrderBy sortOrder)
+		{
+			UserCharacterCostume3D userCharacterCostume3D = this.userCharacterCostume3D;
+			hairList = _costumeSelectSortOrder.SortCostumes(sortKey, hairAllMap, CostumePartType.hair, sortOrder, userCharacterCostume3D.hairCostume3dId, _bodyCostume, _headCostume);
+		}
+
+		private void SetCompatibleIds()
+		{
+			global::Sekai.ApiData.MasterCostume3dModelNotAvailablePattern[] masterCostume3dModelNotAvailablePatterns = global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.Instance.GetMasterCostume3dModelNotAvailablePatterns();
+			if (masterCostume3dModelNotAvailablePatterns == null)
+			{
+				return;
+			}
+			foreach (CostumeSelectCell.ViewData value in accessoryAllMap.Values)
+			{
+				CostumeSelectCell.ViewData accessory = value;
+				int[] accessoryIncompatibleHairIds = (from x in masterCostume3dModelNotAvailablePatterns.Where((global::Sekai.ApiData.MasterCostume3dModelNotAvailablePattern x) =>
+					{
+						MasterCostume3DDataModel defautCostume = accessory.DefautCostume;
+						if (x.headCostume3dId == defautCostume.Id)
+						{
+							ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect = this;
+							return x.Unit == screenLayerLiveCostumeSelect.selectUnitType;
+						}
+						return false;
+					})
+					select x.hairCostume3dId).ToArray();
+				accessory.SetAccessoryIncompatibleHairIds(accessoryIncompatibleHairIds);
+			}
+			foreach (CostumeSelectCell.ViewData value2 in hairAllMap.Values)
+			{
+				CostumeSelectCell.ViewData hair = value2;
+				int[] hairIncompatibleAccessoryIds = (from x in masterCostume3dModelNotAvailablePatterns.Where((global::Sekai.ApiData.MasterCostume3dModelNotAvailablePattern x) =>
+					{
+						MasterCostume3DDataModel defautCostume = hair.DefautCostume;
+						if (x.hairCostume3dId == defautCostume.Id)
+						{
+							ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect = this;
+							return x.Unit == screenLayerLiveCostumeSelect.selectUnitType;
+						}
+						return false;
+					})
+					select x.headCostume3dId).ToArray();
+				hair.SetHairIncompatibleAccessoryIds(hairIncompatibleAccessoryIds);
+			}
+		}
+
+		private void SetSelectedBodyCostume(int id)
+		{
+			global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> list = bodyList;
+			if (list.Count < 1)
+			{
+				return;
+			}
+			viewUseCase.SetSelectedBodyCostume(list[0]);
+			if (currentSelectMode == SelectMode.Wear)
+			{
+				viewUseCase.SetSelectedBodyColor(null);
+			}
+			foreach (CostumeSelectCell.ViewData body in bodyList)
+			{
+				if (body.FindAndSelect(id) == null)
+				{
+					continue;
+				}
+				viewUseCase.SetSelectedBodyCostume(body);
+				break;
+			}
+		}
+
+		private void SetSelectedAccessoryCostume(int id)
+		{
+			global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> list = accessoryList;
+			if (list.Count < 1)
+			{
+				return;
+			}
+			viewUseCase.SetSelectedAccessoryCostume(list[0]);
+			if (currentSelectMode == SelectMode.Wear)
+			{
+				viewUseCase.SetSelectedAccessoryColor(null);
+			}
+			foreach (CostumeSelectCell.ViewData accessory in accessoryList)
+			{
+				if (accessory.FindAndSelect(id) == null)
+				{
+					continue;
+				}
+				viewUseCase.SetSelectedAccessoryCostume(accessory);
+				break;
+			}
+		}
+
+		private void SetSelectedHairCostume(int id)
+		{
+			global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> list = hairList;
+			if (list.Count < 1)
+			{
+				return;
+			}
+			viewUseCase.SetSelectedHairCostume(list[0]);
+			foreach (CostumeSelectCell.ViewData hair in hairList)
+			{
+				if (hair.FindAndSelect(id) == null)
+				{
+					continue;
+				}
+				viewUseCase.SetSelectedHairCostume(hair);
+				break;
+			}
+		}
+
+		private void InitialzeSelectedColors()
+		{
+			global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> list = bodyList;
+			if (list.Count >= 1)
+			{
+				foreach (CostumeSelectCell.ViewData item in list)
+				{
+					MasterCostume3DDataModel masterCostume3DDataModel = item.FindAndSelect(userCharacterCostume3D.bodyCostume3dId);
+					global::System.Collections.Generic.List<global::Sekai.UI.CostumeSelectColorCell.ViewData> colors = item.Colors;
+					if (masterCostume3DDataModel != null)
+					{
+						if (0 >= colors.Count)
+						{
+							continue;
+						}
+						int num = 0;
+						while (true)
+						{
+							if (colors[num].MasterData != masterCostume3DDataModel)
+							{
+								colors = item.Colors;
+								if (num + 1 >= colors.Count)
+								{
+									break;
+								}
+								num++;
+								continue;
+							}
+							item.SelectColors(num);
+							break;
+						}
+					}
+					else
+					{
+						if (0 >= colors.Count)
+						{
+							continue;
+						}
+						int num2 = 0;
+						while (true)
+						{
+							if (colors[num2].UserData.Status != CostumeStatus.available)
+							{
+								colors = item.Colors;
+								if (num2 + 1 >= colors.Count)
+								{
+									break;
+								}
+								num2++;
+								continue;
+							}
+							item.SelectColors(num2);
+							break;
+						}
+					}
+				}
+			}
+			global::System.Collections.Generic.List<global::Sekai.CostumeSelectCell.ViewData> list2 = accessoryList;
+			if (list2.Count <= 0)
+			{
+				return;
+			}
+			foreach (CostumeSelectCell.ViewData item2 in list2)
+			{
+				MasterCostume3DDataModel masterCostume3DDataModel2 = item2.FindAndSelect(userCharacterCostume3D.headCostume3dId);
+				global::System.Collections.Generic.List<global::Sekai.UI.CostumeSelectColorCell.ViewData> colors2 = item2.Colors;
+				if (masterCostume3DDataModel2 != null)
+				{
+					if (0 >= colors2.Count)
+					{
+						continue;
+					}
+					int num3 = 0;
+					while (true)
+					{
+						if (colors2[num3].MasterData != masterCostume3DDataModel2)
+						{
+							colors2 = item2.Colors;
+							if (num3 + 1 >= colors2.Count)
+							{
+								break;
+							}
+							num3++;
+							continue;
+						}
+						item2.SelectColors(num3);
+						break;
+					}
+				}
+				else
+				{
+					if (0 >= colors2.Count)
+					{
+						continue;
+					}
+					int num4 = 0;
+					while (true)
+					{
+						if (colors2[num4].UserData.Status != CostumeStatus.available)
+						{
+							colors2 = item2.Colors;
+							if (num4 + 1 >= colors2.Count)
+							{
+								break;
+							}
+							num4++;
+							continue;
+						}
+						item2.SelectColors(num4);
+						break;
+					}
+				}
+			}
+		}
+
+		private void CreateListView()
+		{
+			global::UnityEngine.Events.UnityAction<int, int, global::UnityEngine.GameObject> onCreateCell = _currentPage switch
+			{
+				CostumePage.Accessory => (global::UnityEngine.Events.UnityAction<int, int, global::UnityEngine.GameObject>)OnSetupAccessoryCell, 
+				CostumePage.Hair => OnSetupHairCell, 
+				CostumePage.Body => OnSetupBodyCell, 
+				_ => null, 
+			};
+			CostumePage currentPage = _currentPage;
+			costumeSelectView.CreateListView(onCreateCell, GetViewDataList(currentPage).Count());
+		}
+
+		private global::System.Collections.Generic.IEnumerable<global::Sekai.CostumeSelectCell.ViewData> GetViewDataList(CostumePage page)
+		{
+			return page switch
+			{
+				CostumePage.Body => (global::System.Collections.Generic.IEnumerable<global::Sekai.CostumeSelectCell.ViewData>)bodyList, 
+				CostumePage.Accessory => accessoryList, 
+				CostumePage.Hair => hairList, 
+				_ => throw new global::System.ArgumentOutOfRangeException(), 
+			};
+		}
+
+		private void OnSetupAccessoryCell(int dataIndex, int itemIndex, global::UnityEngine.GameObject instance)
+		{
+			CostumeSelectCell cell = instance.GetComponent<CostumeSelectCell>();
+			CostumeSelectCell.ViewData viewData = accessoryList[dataIndex];
+			viewData.IsSelected = viewUseCase.SelectedAccessoryCostume.Equals(viewData);
+			viewData.IsSettingUp = viewData.FindAndSelect(userCharacterCostume3D.headCostume3dId) != null;
+			viewData.Icons = viewData.GetHeadIcons();
+			viewData.IsTryOn = currentSelectMode == SelectMode.TryOn;
+			cell.Setup(viewData, newIconMasterTween, selectUnitType);
+			cell.OnClick = (CostumeSelectCell.ViewData x) =>
+			{
+				CostumeSelectCell costumeSelectCell = cell;
+				ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect = this;
+				global::UnityEngine.Transform transform = costumeSelectCell.transform;
+				screenLayerLiveCostumeSelect.OnClickAccessoryCell(x, (transform is null) ? null : (transform as global::UnityEngine.RectTransform));
+			};
+		}
+
+		private void OnSetupBodyCell(int dataIndex, int itemIndex, global::UnityEngine.GameObject instance)
+		{
+			CostumeSelectCell cell = instance.GetComponent<CostumeSelectCell>();
+			CostumeSelectCell.ViewData viewData = bodyList[dataIndex];
+			viewData.IsSelected = viewUseCase.SelectedBodyCostume.Equals(viewData);
+			viewData.IsSettingUp = viewData.FindAndSelect(userCharacterCostume3D.bodyCostume3dId) != null;
+			viewData.Icons = viewData.GetBodyIcons();
+			viewData.IsTryOn = currentSelectMode == SelectMode.TryOn;
+			cell.Setup(viewData, newIconMasterTween, selectUnitType);
+			cell.OnClick = (CostumeSelectCell.ViewData x) =>
+			{
+				CostumeSelectCell costumeSelectCell = cell;
+				ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect = this;
+				global::UnityEngine.Transform transform = costumeSelectCell.transform;
+				screenLayerLiveCostumeSelect.OnClickBodyCell(x, null);
+			};
+		}
+
+		private void OnSetupHairCell(int dataIndex, int itemIndex, global::UnityEngine.GameObject instance)
+		{
+			CostumeSelectCell component = instance.GetComponent<CostumeSelectCell>();
+			CostumeSelectCell.ViewData viewData = hairList[dataIndex];
+			viewData.IsSelected = viewUseCase.SelectedHairCostume.Equals(viewData);
+			viewData.IsSettingUp = viewData.FindAndSelect(userCharacterCostume3D.hairCostume3dId) != null;
+			viewData.Icons = viewData.GetHairIcons();
+			viewData.IsTryOn = currentSelectMode == SelectMode.TryOn;
+			component.Setup(viewData, newIconMasterTween, selectUnitType);
+			component.OnClick = OnClickHairCell;
+		}
+
+		private void OnTabSelectIndexChanged(int index)
+		{
+			SetSelectingCostume();
+			switch (index)
+			{
+			case 0:
+			{
+				if (viewUseCase.SelectedBodyCostume == null)
+				{
+					return;
+				}
+				SortBodyCostume(_sortKey, sortOrder.SortOrderBy);
+				CostumeSelectCell.ViewData selectedHairCostume = viewUseCase.SelectedBodyCostume;
+				CostumePage currentPage = CostumePage.Body;
+				UpdateCurrentCostumeInfo(selectedHairCostume);
+				_currentPage = currentPage;
+				break;
+			}
+			case 1:
+			{
+				if (viewUseCase.SelectedAccessoryCostume == null)
+				{
+					return;
+				}
+				SortHeadCostume(_sortKey, sortOrder.SortOrderBy);
+				CostumeSelectCell.ViewData selectedHairCostume = viewUseCase.SelectedAccessoryCostume;
+				CostumePage currentPage = CostumePage.Accessory;
+				UpdateCurrentCostumeInfo(selectedHairCostume);
+				_currentPage = currentPage;
+				break;
+			}
+			case 2:
+			{
+				if (viewUseCase.SelectedHairCostume == null)
+				{
+					return;
+				}
+				SortHairCostume(_sortKey, sortOrder.SortOrderBy);
+				CostumeSelectCell.ViewData selectedHairCostume = viewUseCase.SelectedHairCostume;
+				CostumePage currentPage = CostumePage.Hair;
+				UpdateCurrentCostumeInfo(selectedHairCostume);
+				_currentPage = currentPage;
+				break;
+			}
+			}
+			CreateListView();
+			SetColorSelectDefault(viewUseCase.SelectedCostumeData);
+		}
+
+		private void OnClickAccessoryCell(CostumeSelectCell.ViewData viewData, global::UnityEngine.RectTransform cellTransform)
+		{
+			global::UnityEngine.RectTransform cellTransform2 = cellTransform;
+			bool isSelectable = viewData.IsSelectable;
+			CostumeSelectCell.ViewData viewData2 = viewData;
+			CostumeHairConfirmDialog costumeHairConfirmDialog;
+			if (isSelectable)
+			{
+				if (!viewData2.IsSelected)
+				{
+					switch (_currentPage)
+					{
+					case CostumePage.Body:
+						cachedTryOnBodyColorIndex = null;
+						break;
+					case CostumePage.Accessory:
+						cachedTryOnHeadColorIndex = null;
+						break;
+					}
+					SetColorSelectDefault(viewData);
+					int id = viewUseCase.SelectedHairCostume.SelectCostume.Id;
+					int id2 = viewData.SelectCostume.Id;
+					if (!global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.Instance.AnyMasterCostume3dModelAvailablePatterns(id, id2, selectUnitType))
+					{
+						global::Sekai.ApiData.MasterCostume3dModelDefaultHair defaultPattern = global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.Instance.GetMasterCostume3dModelDefaultHair(id2, selectUnitType);
+						if (defaultPattern != null)
+						{
+							UserCostume3DStatus costume3DStatus = global::CP.SingletonMonoBehaviour<global::Sekai.UserDataManager>.Instance.GetCostume3DStatus(defaultPattern.hairCostume3dId);
+							if (costume3DStatus != null && costume3DStatus.Status != CostumeStatus.available)
+							{
+								switch (currentSelectMode)
+								{
+								default:
+									return;
+								case SelectMode.Wear:
+								{
+									global::Sekai.UI.CostumeSelectReleaseConditionsContent.ViewData viewData3 = new global::Sekai.UI.CostumeSelectReleaseConditionsContent.ViewData();
+									viewData3.Type = global::Sekai.UI.CostumeSelectReleaseConditionsContent.ViewType.Warning;
+									viewData3.UserResource = viewData.UserResource;
+									viewData3.cellData = viewData;
+									viewData3.SelectUnitType = selectUnitType;
+									global::Sekai.UI.CostumeSelectInfoView.ViewData viewData4 = new global::Sekai.UI.CostumeSelectInfoView.ViewData();
+									viewData4.ContentData = viewData3;
+									infoView.Setup(viewData4);
+									return;
+								}
+								case SelectMode.TryOn:
+									break;
+								}
+								costumeHairConfirmDialog = ShowConfirmDialog(() =>
+								{
+									global::Sekai.ApiData.MasterCostume3dModelDefaultHair masterCostume3dModelDefaultHair = defaultPattern;
+									CostumeSelectCell.ViewData costumeSelectCell = GetCostumeSelectCell(CostumePage.Hair, masterCostume3dModelDefaultHair.hairCostume3dId);
+									ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect = this;
+									CostumeSelectCell.ViewData viewData5 = viewData;
+									if (costumeSelectCell != null)
+									{
+										screenLayerLiveCostumeSelect.ChangeHairAndAccessorySelected(costumeSelectCell, viewData5);
+									}
+									else
+									{
+										screenLayerLiveCostumeSelect.ChangeAccessorySelected(viewData5);
+									}
+									screenLayerLiveCostumeSelect.ShowColorSelectBalloon(viewData5, null);
+								});
+								goto IL_03f7;
+							}
+						}
+						costumeHairConfirmDialog = ShowConfirmDialog(() =>
+						{
+							global::Sekai.ApiData.MasterCostume3dModelDefaultHair masterCostume3dModelDefaultHair = defaultPattern;
+							CostumeSelectCell.ViewData costumeSelectCell = GetCostumeSelectCell(CostumePage.Hair, masterCostume3dModelDefaultHair.hairCostume3dId);
+							ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect = this;
+							CostumeSelectCell.ViewData viewData5 = viewData;
+							if (costumeSelectCell != null)
+							{
+								screenLayerLiveCostumeSelect.ChangeHairAndAccessorySelected(costumeSelectCell, viewData5);
+							}
+							else
+							{
+								screenLayerLiveCostumeSelect.ChangeAccessorySelected(viewData5);
+							}
+							screenLayerLiveCostumeSelect.ShowColorSelectBalloon(viewData5, null);
+						});
+						goto IL_03f7;
+					}
+					viewData2 = viewData;
+					ChangeAccessorySelected(viewData2);
+				}
+				ShowColorSelectBalloon(viewData2, cellTransform);
+			}
+			else
+			{
+				ShowReleaseConditions(viewData2);
+			}
+			return;
+			IL_03f7:
+			if (costumeHairConfirmDialog != null)
+			{
+				costumeHairConfirmDialog.Setup(viewData.DefautCostume.Id, isHairChange: false, selectUnitType);
+			}
+		}
+
+		private void ShowReleaseConditions(CostumeSelectCell.ViewData viewData)
+		{
+			global::Sekai.UI.CostumeSelectReleaseConditionsContent.ViewData viewData2 = new global::Sekai.UI.CostumeSelectReleaseConditionsContent.ViewData();
+			viewData2.UserResource = viewData.UserResource;
+			viewData2.cellData = viewData;
+			viewData2.SelectUnitType = selectUnitType;
+			global::Sekai.UI.CostumeSelectInfoView.ViewData viewData3 = new global::Sekai.UI.CostumeSelectInfoView.ViewData();
+			viewData3.ContentData = viewData2;
+			infoView.Setup(viewData3);
+		}
+
+		private CostumeHairConfirmDialog ShowConfirmDialog(global::System.Action onClickOK = null, global::System.Action OnClickCancele = null)
+		{
+			return ScreenManager.Instance.Show2ButtonDialog<CostumeHairConfirmDialog>(DialogType.CostumeHairConfirmDialog, onClickOK, OnClickCancele);
+		}
+
+		private void ChangeAccessorySelected(CostumeSelectCell.ViewData viewData)
+		{
+			SelectingDownAll(CostumePage.Accessory);
+			viewData.IsSelected = true;
+			viewUseCase.SetSelectedAccessoryCostume(viewData);
+			UpdateCurrentCostumeInfo(viewData);
+			characterViewer.ChangeCostumeParts(costume3D: viewData.SelectCostume, unitType: selectUnitType);
+			costumeSelectView.RefreshScroller(resetContentPosition: false);
+		}
+
+		private void OnSelectedAccessory(CostumeSelectCell.ViewData accessoryViewData, global::UnityEngine.RectTransform cellTransform)
+		{
+			ChangeAccessorySelected(accessoryViewData);
+			ShowColorSelectBalloon(accessoryViewData, cellTransform);
+		}
+
+		private void OnSelectedAccessory(CostumeSelectCell.ViewData hairViewData, CostumeSelectCell.ViewData accessoryViewData, global::UnityEngine.RectTransform cellTransform)
+		{
+			ChangeHairAndAccessorySelected(hairViewData, accessoryViewData);
+			ShowColorSelectBalloon(accessoryViewData, cellTransform);
+		}
+
+		private void OnClickHairCell(CostumeSelectCell.ViewData viewData)
+		{
+			bool isSelectable = viewData.IsSelectable;
+			CostumeSelectCell.ViewData viewData2 = viewData;
+			if (isSelectable)
+			{
+				if (viewData2.IsSelected)
+				{
+					return;
+				}
+				int id = viewData2.SelectCostume.Id;
+				int selectedCostumeAccessoryId = viewUseCase.GetSelectedCostumeAccessoryId();
+				if (global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.Instance.AnyMasterCostume3dModelAvailablePatterns(id, selectedCostumeAccessoryId, selectUnitType))
+				{
+					ChangeHairSelected(viewData);
+					return;
+				}
+				CostumeHairConfirmDialog costumeHairConfirmDialog = ShowConfirmDialog(() =>
+				{
+					MasterDataManager instance = global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.Instance;
+					ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect = this;
+					MasterGameCharacter masterGameCharacter = screenLayerLiveCostumeSelect.masterCharacter;
+					MasterCostume3DModel masterCostume3DModel = instance.GetDefaultAccessory3dCostumeModel(masterGameCharacter.id, screenLayerLiveCostumeSelect.selectUnitType);
+					MasterCostume3DModel masterCostume3DModel2 = masterCostume3DModel;
+					if (masterCostume3DModel2 != null)
+					{
+						CostumeSelectCell.ViewData costumeSelectCell = GetCostumeSelectCell(CostumePage.Accessory, masterCostume3DModel2.costume3dId);
+						ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect2 = this;
+						if (costumeSelectCell != null)
+						{
+							screenLayerLiveCostumeSelect2.viewUseCase.SetSelectedAccessoryColor(costumeSelectCell.SelectedColor);
+							ChangeHairAndAccessorySelected(viewData, costumeSelectCell);
+						}
+						else
+						{
+							CostumeSelectCell.ViewData viewData3 = screenLayerLiveCostumeSelect2.accessoryList.Find((CostumeSelectCell.ViewData x) => x.DefautCostume.Id == masterCostume3DModel.costume3dId);
+							if (viewData3 != null)
+							{
+								SelectingDownAll(CostumePage.Accessory);
+								viewUseCase.SetSelectedAccessoryCostume(viewData3);
+								UpdateCurrentCostumeInfo(viewData3);
+								ScreenLayerLiveCostumeSelect screenLayerLiveCostumeSelect3 = this;
+								CostumeSelectCell.ViewData viewData4 = viewData;
+								screenLayerLiveCostumeSelect3.characterViewer.ChangeCostumeParts(screenLayerLiveCostumeSelect3.selectUnitType, accessoryCostume: viewData3.SelectCostume, hairCostume: viewData4.SelectCostume, bodyCostume: null);
+							}
+							ChangeHairSelected(viewData);
+						}
+					}
+				});
+				if (costumeHairConfirmDialog != null)
+				{
+					costumeHairConfirmDialog.Setup(viewData.DefautCostume.Id, isHairChange: true, selectUnitType);
+				}
+			}
+			else
+			{
+				ShowReleaseConditions(viewData2);
+			}
+		}
+
+		private void ChangeHairSelected(CostumeSelectCell.ViewData viewData)
+		{
+			SelectingDownAll(CostumePage.Hair);
+			viewData.IsSelected = true;
+			viewUseCase.SetSelectedHairCostume(viewData);
+			UpdateCurrentCostumeInfo(viewData);
+			characterViewer.ChangeCostumeParts(costume3D: viewData.SelectCostume, unitType: selectUnitType);
+			costumeSelectView.RefreshScroller(resetContentPosition: false);
+		}
+
+		private void ChangeHairAndAccessorySelected(CostumeSelectCell.ViewData hairViewData, CostumeSelectCell.ViewData accessoryViewData)
+		{
+			SelectingDownAll(CostumePage.Hair);
+			hairViewData.IsSelected = true;
+			viewUseCase.SetSelectedHairCostume(hairViewData);
+			SelectingDownAll(CostumePage.Accessory);
+			accessoryViewData.IsSelected = true;
+			viewUseCase.SetSelectedAccessoryCostume(accessoryViewData);
+			switch (_currentPage)
+			{
+			case CostumePage.Accessory:
+				UpdateCurrentCostumeInfo(accessoryViewData);
+				break;
+			case CostumePage.Hair:
+				UpdateCurrentCostumeInfo(hairViewData);
+				break;
+			}
+			characterViewer.ChangeCostumeParts(accessoryCostume: accessoryViewData.SelectCostume, hairCostume: hairViewData.SelectCostume, unitType: selectUnitType, bodyCostume: null);
+			SetSelectingCostume();
+			RefreshItemCostumeList(_currentPage);
+			costumeSelectView.RefreshScroller(resetContentPosition: false);
+		}
+
+		private void OnClickBodyCell(CostumeSelectCell.ViewData viewData, global::UnityEngine.RectTransform cellTransform)
+		{
+			if (viewData.IsSelectable)
+			{
+				if (!viewData.IsSelected)
+				{
+					switch (_currentPage)
+					{
+					case CostumePage.Body:
+						cachedTryOnBodyColorIndex = null;
+						break;
+					case CostumePage.Accessory:
+						cachedTryOnHeadColorIndex = null;
+						break;
+					}
+					SetColorSelectDefault(viewData);
+					SelectingDownAll(CostumePage.Body);
+					viewData.IsSelected = true;
+					viewUseCase.SetSelectedBodyCostume(viewData);
+					UpdateCurrentCostumeInfo(viewData);
+					characterViewer.ChangeCostumeParts(costume3D: viewData.SelectCostume, unitType: selectUnitType);
+					costumeSelectView.RefreshScroller(resetContentPosition: false);
+				}
+				ShowColorSelectBalloon(viewData, cellTransform);
+			}
+			else
+			{
+				ShowReleaseConditions(viewData);
+			}
+		}
+
+		private void ShowColorSelectBalloon(CostumeSelectCell.ViewData viewData, global::UnityEngine.RectTransform cellTransform)
+		{
+			ChangeStep(StepType.ColorSelect);
+			if (viewData.IsEnabledCallback)
+			{
+				viewData.Colors.ForEach((global::Sekai.UI.CostumeSelectColorCell.ViewData x) =>
+				{
+					x.OnClick = OnClickColorItem;
+				});
+				global::Sekai.UI.CostumeSelectColorContent.ViewData viewData2 = new global::Sekai.UI.CostumeSelectColorContent.ViewData();
+				viewData2.ViewDatas = viewData.Colors.ToArray();
+				viewData2.SelectUnitType = selectUnitType;
+				viewData2.Mode = currentSelectMode;
+				viewData2.OnClose = OnCloseColorSelectBalloon;
+				global::Sekai.UI.CostumeSelectInfoView.ViewData viewData3 = new global::Sekai.UI.CostumeSelectInfoView.ViewData();
+				viewData3.ContentData = viewData2;
+				infoView.Setup(viewData3);
+			}
+			else
+			{
+				infoView.Close();
+			}
+		}
+
+		private void OnCloseColorSelectBalloon()
+		{
+			MasterCostume3DDataModel costumeByStepType = GetCostumeByStepType(StepType.CostumeSelect);
+			UpdateSelectedCostumeInfo();
+		}
+
+		private void SetColorSelectDefault(CostumeSelectCell.ViewData cellData)
+		{
+			switch (currentSelectMode)
+			{
+			case SelectMode.Wear:
+			{
+				MasterCostume3DDataModel masterCostume3DDataModel3 = cellData.FindAndSelect(cellData.DefautCostume.Id);
+				foreach (global::Sekai.UI.CostumeSelectColorCell.ViewData color in cellData.Colors)
+				{
+					color.IsSelected = false;
+				}
+				UserCharacterCostume3D userCharacterCostume3D;
+				if (_bootData.IsMVOnlyDeckEdit)
+				{
+					userCharacterCostume3D = GetMVOnlyCharacterCostume3D();
+				}
+				else
+				{
+					UserDataManager instance = global::CP.SingletonMonoBehaviour<global::Sekai.UserDataManager>.Instance;
+					MasterGameCharacter masterGameCharacter = masterCharacter;
+					userCharacterCostume3D = instance.GetCharacterCostume3D(masterGameCharacter.id, selectUnitType);
+				}
+				this.userCharacterCostume3D = userCharacterCostume3D;
+				UserCharacterCostume3D userCharacterCostume3D2 = this.userCharacterCostume3D;
+				MasterCostume3DDataModel masterCostume3DDataModel4 = new MasterCostume3DDataModel(userCharacterCostume3D2.bodyCostume3dId);
+				MasterCostume3DDataModel masterCostume3DDataModel5 = new MasterCostume3DDataModel(userCharacterCostume3D2.headCostume3dId);
+				CostumePage currentPage = _currentPage;
+				if (currentPage == CostumePage.Body)
+				{
+					if (masterCostume3DDataModel4.Costume3dGroupId == cellData.DefautCostume.Costume3dGroupId)
+					{
+						{
+							foreach (global::Sekai.UI.CostumeSelectColorCell.ViewData color2 in cellData.Colors)
+							{
+								if (color2.MasterData.Id != userCharacterCostume3D2.bodyCostume3dId)
+								{
+									continue;
+								}
+								MasterCostume3DDataModel masterData = color2.MasterData;
+								color2.IsSelected = true;
+								MasterCostume3DDataModel masterCostume3DDataModel6 = cellData.FindAndSelect(masterData.Id);
+								break;
+							}
+							break;
+						}
+					}
+					currentPage = _currentPage;
+				}
+				if (currentPage == CostumePage.Accessory && masterCostume3DDataModel5.Costume3dGroupId == cellData.DefautCostume.Costume3dGroupId)
+				{
+					foreach (global::Sekai.UI.CostumeSelectColorCell.ViewData color3 in cellData.Colors)
+					{
+						if (color3.MasterData.Id == userCharacterCostume3D2.headCostume3dId)
+						{
+							MasterCostume3DDataModel masterData2 = color3.MasterData;
+							color3.IsSelected = true;
+							MasterCostume3DDataModel masterCostume3DDataModel7 = cellData.FindAndSelect(masterData2.Id);
+							break;
+						}
+					}
+					break;
+				}
+				{
+					foreach (global::Sekai.UI.CostumeSelectColorCell.ViewData color4 in cellData.Colors)
+					{
+						if (global::CP.SingletonMonoBehaviour<global::Sekai.UserDataManager>.Instance.GetCostume3DStatus(color4.MasterData.Id).Status != CostumeStatus.available)
+						{
+							continue;
+						}
+						MasterCostume3DDataModel masterData3 = color4.MasterData;
+						color4.IsSelected = true;
+						MasterCostume3DDataModel masterCostume3DDataModel8 = cellData.FindAndSelect(masterData3.Id);
+						break;
+					}
+					break;
+				}
+			}
+			case SelectMode.TryOn:
+			{
+				MasterCostume3DDataModel masterCostume3DDataModel = cellData.FindAndSelect(cellData.DefautCostume.Id);
+				{
+					foreach (global::Sekai.UI.CostumeSelectColorCell.ViewData color5 in cellData.Colors)
+					{
+						if (color5.MasterData.Costume3dGroupId == viewUseCase.SelectedCostumeData.SelectedColor.MasterData.Costume3dGroupId)
+						{
+							int colorId = color5.MasterData.ColorId;
+							int colorId2 = viewUseCase.SelectedCostumeData.SelectedColor.MasterData.ColorId;
+							color5.IsSelected = colorId == colorId2;
+							if (colorId == colorId2)
+							{
+								MasterCostume3DDataModel masterCostume3DDataModel2 = cellData.FindAndSelect(color5.MasterData.Id);
+							}
+						}
+						else
+						{
+							color5.IsSelected = false;
+						}
+					}
+					break;
+				}
+			}
+			}
+		}
+
+		private void SettingDownAll(CostumePage page, bool isRefresh = false)
+		{
+			foreach (CostumeSelectCell.ViewData viewData in GetViewDataList(page))
+			{
+				if (viewData.IsSettingUp)
+				{
+					viewData.IsSettingUp = false;
+				}
+			}
+			if (isRefresh)
+			{
+				costumeSelectView.RefreshScroller();
+			}
+		}
+
+		private void SelectingDownAll(CostumePage page, bool isRefresh = false)
+		{
+			foreach (CostumeSelectCell.ViewData viewData in GetViewDataList(page))
+			{
+				if (viewData.IsSelected)
+				{
+					viewData.IsSelected = false;
+				}
+			}
+			if (isRefresh)
+			{
+				costumeSelectView.RefreshScroller();
+			}
+		}
+
+		private CostumeSelectCell.ViewData GetCostumeSelectCell(CostumePage page, int id)
+		{
+			global::System.Collections.Generic.IEnumerator<global::Sekai.CostumeSelectCell.ViewData> enumerator = GetViewDataList(page).GetEnumerator();
+			CostumeSelectCell.ViewData viewData;
+			global::System.Exception ex2;
+			try
+			{
+				while (enumerator.MoveNext())
+				{
+					viewData = enumerator.Current;
+					if (viewData.DefautCostume.Id == id)
+					{
+						goto IL_009b;
+					}
+				}
+			}
+			catch (global::System.Exception ex)
+			{
+				ex2 = ex;
+				goto IL_00d1;
+			}
+			ex2 = null;
+			IL_00d1:
+			if (enumerator != null)
+			{
+				viewData = null;
+				goto IL_00f3;
+			}
+			viewData = null;
+			goto IL_0102;
+			IL_009b:
+			if (enumerator != null)
+			{
+				ex2 = null;
+				goto IL_00f3;
+			}
+			ex2 = null;
+			IL_0102:
+			if (ex2 == null)
+			{
+				return viewData;
+			}
+			throw ex2;
+			IL_00f3:
+			enumerator.Dispose();
+			goto IL_0102;
+		}
+
+		private void UpdateCurrentCostumeInfo(CostumeSelectCell.ViewData data)
+		{
+			UpdateSelectedCostumeInfo();
+			viewUseCase.SetSelectedCostume(data);
+		}
+
+		protected override void OnScreenStart()
+		{
+			CreateSlideAnimation(topContentRoot.gameObject, target: global::UnityEngine.Vector3.zero, start: new global::UnityEngine.Vector3
+			{
+				y = 384f
+			}).Play(null);
+			CreateSlideAnimation(bottomContentRoot.gameObject, target: global::UnityEngine.Vector3.zero, start: new global::UnityEngine.Vector3
+			{
+				y = -384f
+			}).Play(null);
+			CreateSlideAnimation(rightContentRoot.gameObject, target: global::UnityEngine.Vector3.zero, start: new global::UnityEngine.Vector3
+			{
+				x = 1500f
+			}).Play(null);
+		}
+
+		protected override void OnFinishStartAnimation()
+		{
+			if (bodyList.Count >= 1 && accessoryList.Count >= 1)
+			{
+				MasterGameCharacter masterGameCharacter = masterCharacter;
+				UserCharacterCostume3D userCharacterCostume3D = this.userCharacterCostume3D;
+				characterViewer.SetupCurrentEquipCostume(masterGameCharacter.id, selectUnitType, userCharacterCostume3D.bodyCostume3dId, userCharacterCostume3D.hairCostume3dId, userCharacterCostume3D.headCostume3dId);
+			}
+		}
+
+		public override void OnWillExit()
+		{
+			ScreenWillExitDone();
+		}
+
+		protected override void OnExitStart()
+		{
+			ScreenManager.Instance.OnBackUIScreenOverride = null;
+			mvSettings.Submit();
+		}
+
+		private void ExecuteChangeCostumeAPI()
+		{
+			if (userCharacterCostume3D != null && masterCharacter != null)
+			{
+				int selectedCostumeBodyId = viewUseCase.GetSelectedCostumeBodyId();
+				int selectedCostumeAccessoryId = viewUseCase.GetSelectedCostumeAccessoryId();
+				int selectedCostumeHeadId = viewUseCase.GetSelectedCostumeHeadId();
+				if (((EditData)backupEditData).BodyLiveCostumeId != selectedCostumeBodyId || ((EditData)backupEditData).AccessoryLiveCostumeId != selectedCostumeAccessoryId || ((EditData)backupEditData).HairLiveCostumeId != selectedCostumeHeadId)
+				{
+					UserCharacterCostume3DRequest userCharacterCostume3DRequest = new UserCharacterCostume3DRequest();
+					userCharacterCostume3DRequest.headCostume3dId = selectedCostumeAccessoryId;
+					userCharacterCostume3DRequest.bodyCostume3dId = selectedCostumeBodyId;
+					userCharacterCostume3DRequest.hairCostume3dId = selectedCostumeHeadId;
+					
+					
+				}
+			}
+		}
+
+		private void OnFinishAPI(APICore<UserCharacterCostume3DRequest, SuiteUserCommonResponse> core)
+		{
+			if (core.CurrentState == APIState.SuccessComplete)
+			{
+				UserCharacterCostume3DRequest request = core.Request;
+				int headCostume3dId = request.headCostume3dId;
+				int bodyCostume3dId = request.bodyCostume3dId;
+				backupEditData.AccessoryLiveCostumeId = headCostume3dId;
+				backupEditData.BodyLiveCostumeId = bodyCostume3dId;
+				int hairCostume3dId = request.hairCostume3dId;
+				backupEditData.HairLiveCostumeId = hairCostume3dId;
+				
+				
+				
+				global::System.Collections.IEnumerator enumerator = global::CP.SystemUtility.DelayCall(this, RefreshScreen, 0.01f);
+				SetSelectedBodyCostume(core.Request.bodyCostume3dId);
+				SetSelectedAccessoryCostume(core.Request.headCostume3dId);
+				SetSelectedHairCostume(core.Request.hairCostume3dId);
+				ScreenManager.Instance.ShowSubWindowDialog<SubWindowDialog>(WordingManager.Get("MSG_COSTUME_CHANGE_COMPLETE"));
+			}
+		}
+
+		protected override async void OnExited()
+		{
+			userCharacterCostume3D = null;
+			await characterViewer.Destroy();
+		}
+
+		protected override void OnExitScene()
+		{
+			userCharacterCostume3D = null;
+		}
+
+		private void OnClickDecideButton()
+		{
+			global::Sekai.UI.CostumeSelectViewUseCase costumeSelectViewUseCase = viewUseCase;
+			if (_currentPage switch
+			{
+				CostumePage.Accessory => costumeSelectViewUseCase.SelectedAccessoryCostume, 
+				CostumePage.Hair => costumeSelectViewUseCase.SelectedHairCostume, 
+				_ => costumeSelectViewUseCase.SelectedBodyCostume, 
+			} == null)
+			{
+				return;
+			}
+			BootData bootData = _bootData;
+			if (bootData != null)
+			{
+				if (!bootData.IsMVOnlyDeckEdit)
+				{
+					ExecuteChangeCostumeAPI();
+					return;
+				}
+				MVOnlyDeckCacheData mVOnlyDeckCacheData = MVOnlyDeckCacheData.LoadFromStorage();
+				BootData bootData2 = _bootData;
+				MVOnlyDeckCostumeLocalData[] mVOnlyDeckCostumeDatas = mVOnlyDeckCacheData.MVOnlyDeckCostumeDatas;
+				int mVOnlyDeckMemberIndex = bootData2.MVOnlyDeckMemberIndex;
+				int num = mVOnlyDeckCostumeDatas.Length;
+				global::Sekai.UI.CostumeSelectViewUseCase costumeSelectViewUseCase2 = viewUseCase;
+				MVOnlyDeckCostumeLocalData mVOnlyDeckCostumeLocalData = mVOnlyDeckCostumeDatas[mVOnlyDeckMemberIndex];
+				mVOnlyDeckCostumeLocalData.bodyCostume3dId = costumeSelectViewUseCase2.GetSelectedCostumeBodyId();
+				mVOnlyDeckCostumeLocalData.headCostume3dId = viewUseCase.GetSelectedCostumeAccessoryId();
+				mVOnlyDeckCostumeLocalData.hairCostume3dId = viewUseCase.GetSelectedCostumeHeadId();
+				mVOnlyDeckCostumeLocalData.SetUnitType(selectUnitType);
+				SubWindowDialog subWindowDialog = ScreenManager.Instance.ShowSubWindowDialog<SubWindowDialog>(WordingManager.Get("MSG_COSTUME_CHANGE_COMPLETE"));
+				userCharacterCostume3D = GetMVOnlyCharacterCostume3D();
+				global::System.Collections.IEnumerator enumerator = global::CP.SystemUtility.DelayCall(this, RefreshScreen, 0.01f);
+				SetSelectedBodyCostume(userCharacterCostume3D.bodyCostume3dId);
+				SetSelectedAccessoryCostume(userCharacterCostume3D.headCostume3dId);
+				SetSelectedHairCostume(userCharacterCostume3D.hairCostume3dId);
+			}
+			else
+			{
+				ExecuteChangeCostumeAPI();
+			}
+		}
+
+		private void OnClickBackButtonForColorSelect(bool isWaitExitAnimation)
+		{
+			if (currentSelectMode == SelectMode.Wear)
+			{
+				viewUseCase.ResetSelectedColor(_currentPage);
+			}
+			RefreshList();
+		}
+
+		private void SetCachedTryOnColorIndex(int? nullableIndex)
+		{
+			switch (_currentPage)
+			{
+			case CostumePage.Body:
+				cachedTryOnBodyColorIndex = nullableIndex;
+				break;
+			case CostumePage.Accessory:
+				cachedTryOnHeadColorIndex = nullableIndex;
+				break;
+			}
+		}
+
+		private void ChangeStep(StepType nextStep)
+		{
+			MasterCostume3DDataModel costumeByStepType = GetCostumeByStepType(nextStep);
+			if (nextStep == StepType.ColorSelect)
+			{
+				CreateColorList();
+			}
+			UpdateSelectedCostumeInfo();
+		}
+
+		private MasterCostume3DDataModel GetCostumeByStepType(StepType nextStep)
+		{
+			if (currentSelectMode == SelectMode.TryOn)
+			{
+				viewUseCase.SetSelectedCostume(_currentPage);
+				if (nextStep != StepType.CostumeSelect)
+				{
+					CostumePage currentPage = _currentPage;
+					global::Sekai.UI.CostumeSelectViewUseCase costumeSelectViewUseCase = viewUseCase;
+					int? num = ((currentPage != CostumePage.Body) ? cachedTryOnHeadColorIndex : cachedTryOnBodyColorIndex);
+					CostumeSelectCell.ViewData selectedCostumeData = costumeSelectViewUseCase.SelectedCostumeData;
+					selectedCostumeData.SelectColors((!num.HasValue) ? selectedCostumeData.SelectedColorIndex : num.GetValueOrDefault());
+				}
+				else
+				{
+					int selectedColorIndex = viewUseCase.SelectedCostumeData.SelectedColorIndex;
+					int? num2 = null;
+					num2 = selectedColorIndex;
+					switch (_currentPage)
+					{
+					case CostumePage.Body:
+						cachedTryOnBodyColorIndex = num2;
+						break;
+					case CostumePage.Accessory:
+						cachedTryOnHeadColorIndex = num2;
+						break;
+					}
+				}
+			}
+			switch (_currentPage)
+			{
+			case CostumePage.Body:
+				viewUseCase.SetSelectedBodyColor();
+				break;
+			case CostumePage.Accessory:
+				viewUseCase.SetSelectedAccessoryColor();
+				break;
+			}
+			return viewUseCase.SelectedCostumeData.SelectedColor.MasterData;
+		}
+
+		private void CreateColorList()
+		{
+			viewUseCase.SelectColors();
+			switch (_currentPage)
+			{
+			case CostumePage.Body:
+				viewUseCase.SetSelectedBodyColor();
+				break;
+			case CostumePage.Accessory:
+				viewUseCase.SetSelectedAccessoryColor();
+				break;
+			}
+			if (currentSelectMode == SelectMode.Wear)
+			{
+				viewUseCase.SetAvailable(_currentPage);
+			}
+		}
+
+		private void UpdateSelectedCostumeInfo()
+		{
+			global::Sekai.UI.SelectedCostumeView.ViewModel viewModel = new global::Sekai.UI.SelectedCostumeView.ViewModel();
+			viewModel.BodyId = viewUseCase.GetSelectedCostumeBodyId();
+			viewModel.AccessoryId = viewUseCase.GetSelectedCostumeAccessoryId();
+			viewModel.HairId = viewUseCase.GetSelectedCostumeHeadId();
+			viewModel.SelectUnitType = selectUnitType;
+			costumeSelectView.UpdateSelectedCostumeInfo(viewModel);
+		}
+
+		private void OnClickColorItem(global::Sekai.UI.CostumeSelectColorCell.ViewData viewData)
+		{
+			if (!viewData.IsLocked)
+			{
+				int num = ((!viewData.Equals(viewUseCase.SelectedBodyColor)) ? (((!viewData.Equals(viewUseCase.SelectedAccessoryColor)) ? 1 : 0) & 1) : 0);
+				global::Sekai.UI.CostumeSelectViewUseCase costumeSelectViewUseCase = viewUseCase;
+				if (_currentPage != CostumePage.Body)
+				{
+					costumeSelectViewUseCase.SetSelectedAccessoryColor(viewData);
+				}
+				else
+				{
+					costumeSelectViewUseCase.SetSelectedBodyColor(viewData);
+				}
+				UpdateSelectedCostumeInfo();
+				if (num != 0)
+				{
+					RefreshModel(RefreshType.ChangeParts);
+				}
+			}
+		}
+
+		private void RefreshModel(RefreshType type)
+		{
+			int selectedCostumeBodyId = viewUseCase.GetSelectedCostumeBodyId();
+			int selectedCostumeHeadId = viewUseCase.GetSelectedCostumeHeadId();
+			int selectedCostumeAccessoryId = viewUseCase.GetSelectedCostumeAccessoryId();
+			UIParts3DCharacterViewer uIParts3DCharacterViewer = characterViewer;
+			if (type != RefreshType.Initialize)
+			{
+				uIParts3DCharacterViewer.ChangeCostumeParts(selectUnitType, new MasterCostume3DDataModel(selectedCostumeHeadId), new MasterCostume3DDataModel(selectedCostumeBodyId), new MasterCostume3DDataModel(selectedCostumeAccessoryId));
+			}
+			else
+			{
+				MasterGameCharacter masterGameCharacter = masterCharacter;
+				uIParts3DCharacterViewer.SetupCurrentEquipCostume(masterGameCharacter.id, selectUnitType, selectedCostumeBodyId, selectedCostumeHeadId, selectedCostumeAccessoryId);
+			}
+		}
+
+		private void UpdateDecideButtonView()
+		{
+			global::Sekai.UI.CustomButton customButton;
+			bool active;
+			switch (currentSelectMode)
+			{
+			default:
+				return;
+			case SelectMode.Wear:
+				customButton = decideButton;
+				active = true;
+				break;
+			case SelectMode.TryOn:
+				customButton = decideButton;
+				active = false;
+				break;
+			}
+			customButton.SetActive(active);
+		}
+
+		private void UpdateTryOnButton()
+		{
+			switch (currentSelectMode)
+			{
+			case SelectMode.Wear:
+				tryOnToggle.Setup(UIPartsToggleBase.State.Off);
+				break;
+			case SelectMode.TryOn:
+				tryOnToggle.Setup(UIPartsToggleBase.State.On);
+				break;
+			}
+		}
+
+		private void UpdateTryOnBackGround()
+		{
+			tryOnBackGround.SetActive(currentSelectMode == SelectMode.TryOn);
+		}
+	}
+}

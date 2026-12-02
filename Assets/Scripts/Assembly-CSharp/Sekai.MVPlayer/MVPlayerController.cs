@@ -1,0 +1,777 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using ReSekai;
+using Sekai.Core.Live;
+using UnityEngine;
+using UnityEngine.Rendering.Universal;
+
+namespace Sekai.MVPlayer
+{
+	/// <summary>
+	/// The MV player on top of the game's MusicVideoController (ported from SekaiVL's VLPlayerController).
+	/// The game loads and starts the MV as it always does; once the song runs this takes over time (pause, seek, speed,
+	/// fixed-step video rendering), the camera (the MV's own, free, or a keyframe path), picture quality and the end.
+	/// The on-screen controls live in <see cref="ReSekaiPlayerHud"/>, video output in <see cref="ReSekaiOfflineRecorder"/>.
+	/// </summary>
+	public class MVPlayerController : MonoBehaviour, IReSekaiPlayer
+	{
+		/// <summary>Who places the camera.</summary>
+		public enum CameraMode { Original, Free }
+
+		private const double AudioRestartThresholdSec = 0.25;
+		private const double AudioIgnoreThresholdSec = 0.012;
+		private const float AudioRestartCooldownSec = 3f;
+		private const long LiveScrubIntervalMs = 120L;
+
+		private MusicVideoController mv;
+		private ReSekaiFrontView frontView;
+		private ReSekaiFreeCamera freeCamera;
+		private ReSekaiOfflineRecorder recorder;
+		private ReSekaiPlayerHud hud;
+		private Camera mainCamera;
+		private Sekai.Core.Graphics.PostEffectV2 postEffect;
+		private RenderTexture gameTarget;
+		private RenderTexture ownTarget;
+
+		private bool songAudioStale;
+		private bool audioPlaying;
+		private float nextAudioRestartTime;
+		private float lastScrubTime;
+		private bool stepPending;
+		private bool released;
+		private Vector2Int requestedResolution;
+		private long pathAppliedMs = long.MinValue;
+		private int pathAppliedRevision = -1;
+		private CameraMode cameraMode = CameraMode.Original;
+		private Vector3 cameraLocalPosition;
+		private Quaternion cameraLocalRotation;
+		private float mvFieldOfView;
+
+		public ReSekaiPlayerPhase Phase { get; private set; } = ReSekaiPlayerPhase.Loading;
+		public string LoadingText { get; private set; } = "加载 MV";
+		public float LoadingProgress { get; private set; }
+		public string FailureText { get; private set; } = string.Empty;
+
+		public ReSekaiClock Clock { get; private set; }
+		public ReSekaiReplayTimeline ReplayTimeline { get; private set; }
+		public ReSekaiFreeCamera FreeCamera => freeCamera;
+		public ReSekaiOfflineRecorder Recorder => recorder;
+		public ReSekaiFrontView FrontView => frontView;
+		public MusicVideoController Mv => mv;
+
+		/// <summary>True once the song runs and this player drives the time (MusicVideoController.IsExternalClockDriven).</summary>
+		public bool OwnsTime { get; private set; }
+
+		public long TimeMs => Clock != null ? Clock.CurrentTimeMs : 0L;
+
+		public int MusicId => mv?.BootData?.MusicData?.Music?.id ?? 0;
+		public string MusicTitle => mv?.BootData?.MusicData?.Music?.title ?? string.Empty;
+		public int ContentId => MusicId;
+		public string ContentTitle => MusicTitle;
+		public string Subtitle => VocalLabel;
+
+		/// <summary>The vocal version playing (caption and singers, as the start panel lists them).</summary>
+		public string VocalLabel
+		{
+			get
+			{
+				MasterMusicVocal vocal = mv?.BootData?.MusicData?.Vocal;
+				return vocal != null ? MVBootDashboard.DescribeVocal(vocal) : string.Empty;
+			}
+		}
+
+		/// <summary>The camera the MV is rendered with.</summary>
+		public Camera MainCamera => mainCamera;
+
+		/// <summary>What the MV camera renders into right now.</summary>
+		public RenderTexture RenderTexture => mainCamera != null ? mainCamera.targetTexture : null;
+
+		public bool IsVideoRendering => recorder != null && recorder.IsRenderingVideo;
+		public bool IsRecorderBusy => recorder != null && recorder.IsBusy;
+		public bool IsNormalSpeed => Clock == null || Mathf.Approximately(Clock.PlaybackSpeed, 1f);
+		/// <summary>No song audio: rendering video, or playing at a speed the sound driver cannot follow.</summary>
+		public bool IsAudioMutedForRender => IsVideoRendering || !IsNormalSpeed;
+
+		public CameraMode ActiveCameraMode
+		{
+			get => cameraMode;
+			set => SetCameraMode(value);
+		}
+
+		public bool UseOriginalCamera
+		{
+			get => cameraMode == CameraMode.Original;
+			set => SetCameraMode(value ? CameraMode.Original : CameraMode.Free);
+		}
+
+		/// <summary>An MV has no audience.</summary>
+		public bool? AudienceVisible
+		{
+			get => null;
+			set { }
+		}
+
+		// ------------------------------------------------------------------ characters (lock-on, remote)
+
+		private Sekai.Core.CharacterModel[] Characters
+		{
+			get
+			{
+				var model = Sekai.Live.Model.MusicVideoModel.Instance?.MainCharacterModel;
+				return model?.CharacterModelList ?? new Sekai.Core.CharacterModel[0];
+			}
+		}
+
+		public int CharacterCount => Characters.Length;
+
+		public Sekai.Core.CharacterModel GetCharacterAtIndex(int index)
+		{
+			Sekai.Core.CharacterModel[] list = Characters;
+			return index >= 0 && index < list.Length ? list[index] : null;
+		}
+
+		/// <summary>The MV's characters are the CharacterModels of MusicVideoModel (SekaiVL wraps them in PerformerModel).</summary>
+		public int CharacterIndexOf(Component motion)
+		{
+			var character = motion.GetComponentInParent<Sekai.Core.CharacterModel>();
+			return character != null ? Array.IndexOf(Characters, character) : -1;
+		}
+
+		// ------------------------------------------------------------------ start
+
+		/// <summary>Called by MusicVideoController.OnAwake.</summary>
+		public void Attach(MusicVideoController controller)
+		{
+			mv = controller;
+			ReSekaiPlayer.Current = this;
+			Clock = new ReSekaiClock();
+			ReplayTimeline = new ReSekaiReplayTimeline();
+			hud = gameObject.AddComponent<ReSekaiPlayerHud>();
+			hud.Setup(this);
+			StartCoroutine(WaitForSong());
+		}
+
+		/// <summary>The game shows the song title, loads the MV and starts the song; the player takes over from there.</summary>
+		private IEnumerator WaitForSong()
+		{
+			float start = Time.unscaledTime;
+			while (mv != null && !mv.IsSongPlaying)
+			{
+				LoadingProgress = Mathf.Clamp01((Time.unscaledTime - start) / 10f) * 0.9f;
+				if (Time.unscaledTime - start > 180f)
+				{
+					Fail("MV 加载超时", null);
+					yield break;
+				}
+				yield return null;
+			}
+			if (mv == null) yield break;
+			// One frame for the views to start their timelines.
+			yield return null;
+			try
+			{
+				TakeOver();
+			}
+			catch (Exception ex)
+			{
+				Fail("接管播放失败", ex);
+			}
+		}
+
+		private void TakeOver()
+		{
+			var cameraModel = Sekai.Live.Model.MusicVideoModel.Instance?.MainCameraModel?.MainCameraModel;
+			mainCamera = cameraModel?.MainCamera;
+			if (mainCamera == null) throw new InvalidOperationException("没有找到 MV 相机");
+			postEffect = mainCamera.GetComponentInParent<Sekai.Core.Graphics.PostEffectV2>() ?? mainCamera.transform.root.GetComponentInChildren<Sekai.Core.Graphics.PostEffectV2>();
+			gameTarget = mainCamera.targetTexture;
+			// The MV timeline animates the camera root by name; the camera under it is only moved by the free camera.
+			cameraLocalPosition = mainCamera.transform.localPosition;
+			cameraLocalRotation = mainCamera.transform.localRotation;
+
+			frontView = gameObject.AddComponent<ReSekaiFrontView>();
+			frontView.InitializeDisplay(gameTarget);
+
+			freeCamera = gameObject.AddComponent<ReSekaiFreeCamera>();
+			freeCamera.Setup(this, transform, mainCamera);
+			freeCamera.IsOverUi = hud.IsOverUi;
+			freeCamera.enabled = false;
+
+			recorder = gameObject.AddComponent<ReSekaiOfflineRecorder>();
+			recorder.Setup(this);
+
+			long endMs = SongEndMs();
+			// One song: one chapter from the start to the end.
+			ReplayTimeline.SetChapters(new[]
+			{
+				new ReSekaiReplayTimeline.ChapterInfo { stateIndex = 0, label = string.IsNullOrEmpty(MusicTitle) ? "MV" : MusicTitle, startMs = 0L, endMs = endMs }
+			});
+			Clock.SetRange(0L, endMs);
+			Clock.Reset(Math.Max(0L, mv.CurrentMusicTimeMs));
+			OwnsTime = true;
+			audioPlaying = true;
+			Clock.AcquireEngineTime();
+			ReSekaiAudio.Apply();
+
+			if (MusicId > 0)
+			{
+				try
+				{
+					if (ReplayTimeline.LoadFromDisk(MusicId))
+					{
+						hud.Toast($"已读取 {ReplayTimeline.Keyframes.Count} 个镜头关键帧");
+					}
+				}
+				catch (Exception ex)
+				{
+					ReportProblem("关键帧文件损坏，已忽略。", ex);
+				}
+			}
+			ApplyQuality(ReSekaiRenderQuality.Preview);
+			LoadingProgress = 1f;
+			Phase = ReSekaiPlayerPhase.Ready;
+		}
+
+		/// <summary>The end of the song: the game ends the MV when the song audio ends (BaseLiveController.musicLength, the cue length).</summary>
+		private long SongEndMs()
+		{
+			return mv.musicLength > 0L ? mv.musicLength : 120000L;
+		}
+
+		private void Fail(string message, Exception ex)
+		{
+			if (ex != null) Debug.LogException(ex);
+			FailureText = ex != null ? $"{message}\n{ex.GetType().Name}: {ex.Message}" : message;
+			Phase = ReSekaiPlayerPhase.Failed;
+		}
+
+		private void ReportProblem(string message, Exception ex)
+		{
+			if (ex != null) Debug.LogException(ex);
+			hud.Toast(message, 6f);
+		}
+
+		// ------------------------------------------------------------------ frame
+
+		private void Update()
+		{
+			if (Phase != ReSekaiPlayerPhase.Ready) return;
+			hud.HandleKeyboard();
+			ApplyDisplayResolution();
+
+			if (Clock.IsFixedStep)
+			{
+				recorder.PrepareSimulationStep();
+			}
+			else
+			{
+				Clock.Advance();
+				FollowAudio();
+			}
+			if (stepPending) stepPending = false;
+			if (!Clock.IsPaused && !Clock.IsFixedStep && Clock.IsAtEnd)
+			{
+				OnPlaybackFinished();
+			}
+			ApplyReplayCamera();
+			Clock.ApplyEngineTime();
+		}
+
+		/// <summary>
+		/// The game reads the song position from the sound driver every frame. The MV timelines run on engine time on
+		/// their own (TimelineNode.OnMusicStart plays them once), so instead of moving the clock alone (as SekaiVL
+		/// does, where the clock places the timelines) the whole engine time is sped up or slowed down a little until
+		/// picture and song meet again. Far apart (a long hitch), the song is restarted where the picture is.
+		/// </summary>
+		private void FollowAudio()
+		{
+			Clock.DriftCorrection = 1f;
+			if (Clock.IsPaused || IsAudioMutedForRender || !audioPlaying || Time.deltaTime <= 0f) return;
+			if (!CP.SingletonMonoBehaviour<SoundManager>.Instance.TryGetAudioSyncedUnityTimer(out long audioMs) || audioMs <= 0L) return;
+			if (audioMs >= Clock.EndMs) return;
+			double drift = (audioMs - Clock.CurrentTimeMs) / 1000.0;
+			double size = Math.Abs(drift);
+			if (size < AudioIgnoreThresholdSec) return;
+			if (size > AudioRestartThresholdSec)
+			{
+				if (Time.unscaledTime >= nextAudioRestartTime)
+				{
+					nextAudioRestartTime = Time.unscaledTime + AudioRestartCooldownSec;
+					RestartSongAudio();
+				}
+				return;
+			}
+			Clock.DriftCorrection = 1f + Mathf.Clamp((float)drift * 0.5f, -0.03f, 0.03f);
+		}
+
+		/// <summary>Restart the song audio at the clock position (after a seek, a step or a speed change).</summary>
+		public void RestartSongAudio()
+		{
+			SoundManager sound = CP.SingletonMonoBehaviour<SoundManager>.Instance;
+			sound.StopIngame();
+			audioPlaying = false;
+			long t = Clock.CurrentTimeMs;
+			if (IsAudioMutedForRender || t < 0L || t >= Clock.EndMs) return;
+			sound.PlayIngameBGM(mv.VocalCueName, t / 1000f);
+			audioPlaying = true;
+		}
+
+		// ------------------------------------------------------------------ camera
+
+		public void ToggleCameraMode() => SetCameraMode(cameraMode == CameraMode.Original ? CameraMode.Free : CameraMode.Original);
+
+		private void SetCameraMode(CameraMode mode)
+		{
+			if (freeCamera == null || cameraMode == mode) return;
+			if (mode == CameraMode.Free)
+			{
+				// Start where the MV camera is, so switching does not jump.
+				mvFieldOfView = mainCamera.fieldOfView;
+				freeCamera.SetPoseImmediate(mainCamera.transform.position, mainCamera.transform.rotation, mainCamera.fieldOfView, 0f);
+			}
+			else
+			{
+				// Back under the MV's animated root; the timeline writes the field of view again on its next frame.
+				mainCamera.transform.localPosition = cameraLocalPosition;
+				mainCamera.transform.localRotation = cameraLocalRotation;
+				mainCamera.fieldOfView = mvFieldOfView;
+				ReplayTimeline.PathPlaybackEnabled = false;
+			}
+			cameraMode = mode;
+			freeCamera.enabled = mode == CameraMode.Free;
+		}
+
+		/// <summary>
+		/// Playing or recording, the path drives the camera every frame. Paused, it places the camera only when the time
+		/// or the keyframes change and leaves it free in between, so a shot can be adjusted and recorded with K (as in MMD).
+		/// </summary>
+		private void ApplyReplayCamera()
+		{
+			// Turning the keyframe path on hands the camera to it.
+			if (ReplayTimeline.PathPlaybackEnabled && cameraMode == CameraMode.Original) SetCameraMode(CameraMode.Free);
+			bool usePath = cameraMode == CameraMode.Free && ReplayTimeline.PathPlaybackEnabled && ReplayTimeline.Keyframes.Count >= 1;
+			bool adjustable = Clock.IsPaused && !IsRecorderBusy;
+			freeCamera.DrivenByReplayPath = usePath && !adjustable;
+			if (!usePath)
+			{
+				pathAppliedMs = long.MinValue;
+				return;
+			}
+			long now = Clock.CurrentTimeMs;
+			if (adjustable && now == pathAppliedMs && ReplayTimeline.Revision == pathAppliedRevision) return;
+			pathAppliedMs = now;
+			pathAppliedRevision = ReplayTimeline.Revision;
+			if (ReplayTimeline.Evaluate(Clock.CurrentTimeSec * 1000.0, out Vector3 pos, out Quaternion rot, out float fov, out float roll, out int lockOnIdx))
+			{
+				freeCamera.SetPoseImmediate(pos, rot, fov, roll, lockOnIdx);
+				if (lockOnIdx >= 0)
+				{
+					freeCamera.UpdateLockOnAim();
+					freeCamera.ApplyToCamera();
+				}
+			}
+		}
+
+		/// <summary>The paused camera was moved away from the path and the change is not a keyframe yet.</summary>
+		public bool IsCameraOffPath
+		{
+			get
+			{
+				if (cameraMode != CameraMode.Free || !ReplayTimeline.PathPlaybackEnabled || !Clock.IsPaused || ReplayTimeline.Keyframes.Count == 0) return false;
+				if (!ReplayTimeline.Evaluate(Clock.CurrentTimeSec * 1000.0, out Vector3 pos, out Quaternion rot, out float fov, out float roll, out int lockOnIdx)) return false;
+				if (lockOnIdx != freeCamera.LockOnCharacterIndex) return true;
+				if ((pos - freeCamera.Position).sqrMagnitude > 1e-4f || Mathf.Abs(fov - freeCamera.FieldOfView) > 0.05f || Mathf.Abs(roll - freeCamera.Roll) > 0.05f) return true;
+				return lockOnIdx < 0 && Quaternion.Angle(Quaternion.Euler(rot.eulerAngles.x, rot.eulerAngles.y, roll), freeCamera.CurrentRotation) > 0.1f;
+			}
+		}
+
+		// ------------------------------------------------------------------ transport
+
+		public void TogglePause()
+		{
+			if (Phase != ReSekaiPlayerPhase.Ready || IsRecorderBusy) return;
+			SetPaused(!Clock.IsPaused);
+		}
+
+		public void SetPaused(bool paused)
+		{
+			// Playing at the end starts the song again (the MV stops there instead of leaving).
+			if (!paused && Clock.IsAtEnd && !IsRecorderBusy) SeekInternal(Clock.StartMs, restartAudio: false);
+			if (Clock.IsPaused == paused) return;
+			Clock.IsPaused = paused;
+			ReSekaiAudio.SetPaused(paused);
+			if (!paused && songAudioStale)
+			{
+				songAudioStale = false;
+				RestartSongAudio();
+			}
+			Clock.ApplyEngineTime();
+		}
+
+		public void SetSpeed(float speed)
+		{
+			if (Mathf.Approximately(Clock.PlaybackSpeed, speed)) return;
+			Clock.PlaybackSpeed = speed;
+			RefreshAudioMute();
+			// Also silences the song when leaving normal speed.
+			if (!Clock.IsPaused) RestartSongAudio();
+			else songAudioStale = true;
+			Clock.ApplyEngineTime();
+		}
+
+		public void RefreshAudioMute()
+		{
+			ReSekaiAudio.SetMuted(IsAudioMutedForRender);
+		}
+
+		public void Seek(long targetMs)
+		{
+			if (Phase != ReSekaiPlayerPhase.Ready || IsRecorderBusy) return;
+			SeekInternal(targetMs, restartAudio: !Clock.IsPaused);
+		}
+
+		/// <summary>Preview while the slider is held.</summary>
+		public void ScrubPreview(long targetMs)
+		{
+			if (Phase != ReSekaiPlayerPhase.Ready || IsRecorderBusy) return;
+			if (Time.unscaledTime - lastScrubTime < LiveScrubIntervalMs / 1000f) return;
+			lastScrubTime = Time.unscaledTime;
+			SeekInternal(targetMs, restartAudio: false);
+		}
+
+		public bool SeekInternal(long targetMs, bool restartAudio)
+		{
+			Clock.SetTimeMs(targetMs);
+			try
+			{
+				var particles = FindObjectsOfType<ParticleSystem>();
+				float[] particleTimes = Array.ConvertAll(particles, x => x.time);
+				// The game's own pause and resume at the new time (TimelineNode.OnPause/OnResume set director.time).
+				mv.SeekViews(Clock.CurrentTimeMs);
+				// Bursts from before the jump would hang on, in a paused player forever (as in SekaiVL's LiveState seek).
+				for (int i = 0; i < particles.Length; i++)
+				{
+					if (particles[i] != null && !particles[i].isEmitting && particles[i].time == particleTimes[i])
+					{
+						particles[i].Clear(withChildren: false);
+					}
+				}
+				if (restartAudio && !IsAudioMutedForRender)
+				{
+					RestartSongAudio();
+				}
+				else
+				{
+					CP.SingletonMonoBehaviour<SoundManager>.Instance.StopIngame();
+					audioPlaying = false;
+				}
+			}
+			catch (Exception ex)
+			{
+				SetPaused(true);
+				ReportProblem("跳转失败：" + ex.Message, ex);
+				return false;
+			}
+			songAudioStale = !restartAudio;
+			nextAudioRestartTime = Time.unscaledTime + 1f;
+			if (Clock.IsPaused) Clock.RequestSettle();
+			ApplyReplayCamera();
+			return true;
+		}
+
+		public void StepFrame(int direction)
+		{
+			if (Phase != ReSekaiPlayerPhase.Ready || IsRecorderBusy) return;
+			SetPaused(true);
+			if (direction > 0)
+			{
+				// One real simulation step: cloth, tweens and motion move along.
+				songAudioStale = true;
+				stepPending = true;
+				Clock.RequestStep();
+				Clock.ApplyEngineTime();
+			}
+			else
+			{
+				SeekInternal((long)Math.Round((Clock.CurrentTimeSec - ReSekaiClock.SimulationStepSec) * 1000.0), restartAudio: false);
+			}
+		}
+
+		public void JumpChapter(int delta)
+		{
+			var chapters = ReplayTimeline.Chapters;
+			if (chapters.Count == 0) return;
+			long now = Clock.CurrentTimeMs;
+			int current = 0;
+			for (int i = 0; i < chapters.Count; i++)
+			{
+				if (now >= chapters[i].startMs) current = i;
+			}
+			// Like a music player: "previous" first returns to the start of the current chapter.
+			int target = delta < 0 && now - chapters[current].startMs > 3000L ? current : current + delta;
+			target = Mathf.Clamp(target, 0, chapters.Count - 1);
+			if (chapters[target].isWaitOrFinal) return;
+			Seek(chapters[target].startMs);
+		}
+
+		/// <summary>The chapter under the clock (the HUD's chapter list).</summary>
+		public int CurrentChapterIndex
+		{
+			get
+			{
+				var chapter = ReplayTimeline.GetChapterAt(Clock.CurrentTimeMs);
+				return chapter != null ? chapter.stateIndex : -1;
+			}
+		}
+
+		private void OnPlaybackFinished()
+		{
+			if (IsRecorderBusy) return;
+			SetPaused(true);
+			hud.Toast("MV 结束，按播放从头开始。");
+		}
+
+		// ------------------------------------------------------------------ camera keyframes
+
+		public ReSekaiReplayTimeline.CameraKeyframe CaptureKeyframe() => CaptureKeyframeAt(Clock.CurrentTimeMs);
+
+		/// <summary>The current camera as the keyframe at this time (a new one, or the pose of the one already there).</summary>
+		public ReSekaiReplayTimeline.CameraKeyframe CaptureKeyframeAt(long timeMs)
+		{
+			if (Phase != ReSekaiPlayerPhase.Ready || IsRecorderBusy) return null;
+			if (cameraMode != CameraMode.Free) SetCameraMode(CameraMode.Free);
+			bool existed = ReplayTimeline.FindAt(timeMs) != null;
+			var kf = ReplayTimeline.AddOrUpdateKeyframe(timeMs, freeCamera.Position, freeCamera.CurrentRotation,
+				freeCamera.FieldOfView, freeCamera.Roll, freeCamera.LockOnCharacterIndex);
+			SaveKeyframes();
+			hud.Toast($"{(existed ? "已更新" : "已添加")}关键帧 {ReSekaiClock.FormatTimeMs(timeMs - Clock.StartMs)}（共 {ReplayTimeline.Keyframes.Count} 个）");
+			return kf;
+		}
+
+		public void SaveKeyframes()
+		{
+			if (MusicId <= 0) return;
+			try
+			{
+				ReplayTimeline.SaveToDisk(MusicId, MusicTitle);
+			}
+			catch (Exception ex)
+			{
+				ReportProblem("关键帧保存失败：" + ex.Message, ex);
+			}
+		}
+
+		// ------------------------------------------------------------------ output size and quality
+
+		/// <summary>0 = follow the window.</summary>
+		public int DisplayHeight
+		{
+			get => PlayerPrefs.GetInt("DISPLAY_HEIGHT", Application.isMobilePlatform ? 720 : 0);
+			set
+			{
+				PlayerPrefs.SetInt("DISPLAY_HEIGHT", value);
+				ApplyDisplayResolution();
+			}
+		}
+
+		/// <summary>The picture size (before supersampling).</summary>
+		public Vector2Int CurrentOutputSize
+		{
+			get
+			{
+				RenderTexture rt = RenderTexture;
+				if (rt == null) return Vector2Int.zero;
+				return requestedResolution.x > 0 ? requestedResolution : new Vector2Int(rt.width, rt.height);
+			}
+		}
+
+		/// <summary>The size the MV is actually rendered at.</summary>
+		public Vector2Int RenderSize
+		{
+			get
+			{
+				RenderTexture rt = RenderTexture;
+				return rt != null ? new Vector2Int(rt.width, rt.height) : Vector2Int.zero;
+			}
+		}
+
+		private ReSekaiQualityProfile activeQuality;
+
+		/// <summary>The picture options in use (a copy of the watching or the rendering profile).</summary>
+		public ReSekaiQualityProfile ActiveQuality => activeQuality;
+
+		/// <summary>Switch picture options. While a video renders, the recorder sets the output size itself.</summary>
+		public void ApplyQuality(ReSekaiQualityProfile quality)
+		{
+			activeQuality = quality.Clone();
+			int msaa = ReSekaiRenderQuality.ApplyGlobal(activeQuality);
+			if (mainCamera != null)
+			{
+				mainCamera.allowMSAA = msaa > 1;
+				if (mainCamera.TryGetComponent<UniversalAdditionalCameraData>(out var data))
+				{
+					data.antialiasingQuality = AntialiasingQuality.High;
+				}
+			}
+			if (postEffect != null)
+			{
+				// The MV's post chain applies these every frame (PostEffectV2.SetAntiAliasing, BloomScale).
+				postEffect.SetAntiAliasing(activeQuality.smaa ? AntialiasingMode.SubpixelMorphologicalAntiAliasing : AntialiasingMode.None);
+				postEffect.BloomScale = Mathf.Max(0f, activeQuality.bloom);
+			}
+			int monitor = Mathf.Clamp(activeQuality.monitor, 0, MonitorScales.Length - 1);
+			// Resizing the screens rebuilds their render texture, so only when it changes (sliders apply every frame).
+			if (monitor != appliedMonitor)
+			{
+				appliedMonitor = monitor;
+				SetMonitorResolution(MonitorScales[monitor]);
+			}
+			requestedResolution = Vector2Int.zero;
+			ApplyDisplayResolution();
+		}
+
+		/// <summary>
+		/// Each MV sets its own screen size (MusicVideoData.CameraInfo.SubCameraCustomWidth/Height, Background3DView.OnLoad);
+		/// the levels (ReSekaiPlayerApp.MonitorLabels) scale it, so the screens keep their shape.
+		/// </summary>
+		private static readonly int[] MonitorScales = { 1, 2, 4, 8 };
+		private int appliedMonitor = -1;
+		private Vector2Int gameMonitorSize;
+
+		/// <summary>The stage screens show the MV's sub camera through LiveMonitorManager.subCameraRenderTexture (read every frame).</summary>
+		private void SetMonitorResolution(int scale)
+		{
+			var monitors = Sekai.Rendering.Utility.System.SingletonMonoBehaviour<Sekai.Core.LiveMonitorManager>.Instance;
+			var subCamera = Sekai.Live.Model.MusicVideoModel.Instance?.MainCameraModel?.SubCameraModel?.subCamera;
+			RenderTexture current = monitors != null ? monitors.subCameraRenderTexture : null;
+			if (current == null || subCamera == null) return;
+			if (gameMonitorSize == Vector2Int.zero) gameMonitorSize = new Vector2Int(current.width, current.height);
+			float fit = Mathf.Min(scale, 4096f / Mathf.Max(gameMonitorSize.x, gameMonitorSize.y));
+			fit = Mathf.Max(1f, fit);
+			var wanted = new Vector2Int(Mathf.RoundToInt(gameMonitorSize.x * fit), Mathf.RoundToInt(gameMonitorSize.y * fit));
+			if (current.width == wanted.x && current.height == wanted.y) return;
+			monitors.CreateSubCameraRenderTexture(Sekai.Core.SubCameraResolution.Custom, wanted.x, wanted.y);
+			Sekai.Core.Setup3DUtility.SetupCameraUtility.SetSubCameraRenderTarget(subCamera.CurrentCamera);
+		}
+
+		private void ApplyDisplayResolution()
+		{
+			if (IsVideoRendering) return;
+			int limit = Application.isMobilePlatform ? 1080 : 2160;
+			int height = DisplayHeight > 0 ? DisplayHeight : Mathf.Min(Screen.height, limit);
+			// Keep the window's shape so nothing is cropped or stretched.
+			int width = Mathf.RoundToInt(height * (float)Screen.width / Mathf.Max(1, Screen.height));
+			SetOutputSize(width & ~1, height & ~1);
+		}
+
+		public void SetOutputSize(int width, int height)
+		{
+			var wanted = new Vector2Int(width, height);
+			if (wanted == requestedResolution || width < 16 || height < 16 || mainCamera == null) return;
+			requestedResolution = wanted;
+			float scale = activeQuality != null ? ReSekaiRenderQuality.EffectiveScale(activeQuality, width, height) : 1f;
+			int msaa = activeQuality != null ? ReSekaiRenderQuality.EffectiveMsaa(activeQuality, width, height) : 1;
+			SetRenderTarget(Mathf.RoundToInt(width * scale) & ~1, Mathf.RoundToInt(height * scale) & ~1, msaa);
+			frontView.SetRenderTexture(RenderTexture, wanted, activeQuality);
+		}
+
+		/// <summary>
+		/// The MV camera renders into the game's BackgroundTexture, sized by the MV quality type. Here it gets a target of
+		/// the output size times the supersampling, with MSAA when asked for; the stage screens that show the main camera
+		/// read it through LiveMonitorManager, the same field the game sets.
+		/// </summary>
+		private void SetRenderTarget(int width, int height, int msaa)
+		{
+			if (ownTarget != null && ownTarget.width == width && ownTarget.height == height && ownTarget.antiAliasing == msaa) return;
+			RenderTexture old = ownTarget;
+			var desc = new RenderTextureDescriptor(width, height, RenderTextureFormat.Default, 24) { msaaSamples = Mathf.Max(1, msaa) };
+			ownTarget = new RenderTexture(desc) { name = "MVRenderTarget" };
+			ownTarget.Create();
+			mainCamera.targetTexture = ownTarget;
+			Sekai.Rendering.Utility.System.SingletonMonoBehaviour<Sekai.Core.LiveMonitorManager>.Instance.mainCameraRenderTexture = ownTarget;
+			if (old != null)
+			{
+				old.Release();
+				Destroy(old);
+			}
+		}
+
+		// ------------------------------------------------------------------ leaving
+
+		/// <summary>Called by MusicVideoController when the app loses focus or is suspended.</summary>
+		public void OnSystemPause(bool pause)
+		{
+			if (!pause || Phase != ReSekaiPlayerPhase.Ready) return;
+			recorder.OnAppSuspended();
+			if (!IsRecorderBusy) SetPaused(true);
+		}
+
+		/// <summary>Back to the start panel through the game's own exit (it unloads the MV).</summary>
+		public void ReturnToDashboard()
+		{
+			if (Phase == ReSekaiPlayerPhase.Exiting) return;
+			Phase = ReSekaiPlayerPhase.Exiting;
+			Release();
+			if (mv != null)
+			{
+				mv.RequestExit();
+			}
+			else
+			{
+				CP.SingletonMonoBehaviour<SceneManager>.Instance.RequestScene(SceneManager.Scene.Title);
+			}
+		}
+
+		private void Release()
+		{
+			if (released) return;
+			released = true;
+			StopAllCoroutines();
+			// Each part is independent: one failing must not leave the app muted, frozen or in fixed-step time.
+			Guard(() => recorder?.Abort("已退出"));
+			Guard(() => Clock.ReleaseEngineTime());
+			Guard(ReSekaiAudio.Reset);
+			Guard(() => CP.SingletonMonoBehaviour<SoundManager>.Instance?.StopIngame());
+			Guard(RestoreGameTarget);
+			Guard(ReSekaiRenderQuality.RestoreGlobal);
+			OwnsTime = false;
+		}
+
+		/// <summary>The game's own unload releases the target it created; give it back first.</summary>
+		private void RestoreGameTarget()
+		{
+			if (mainCamera != null && gameTarget != null)
+			{
+				mainCamera.targetTexture = gameTarget;
+				Sekai.Rendering.Utility.System.SingletonMonoBehaviour<Sekai.Core.LiveMonitorManager>.Instance.mainCameraRenderTexture = gameTarget;
+			}
+			if (ownTarget != null)
+			{
+				ownTarget.Release();
+				Destroy(ownTarget);
+				ownTarget = null;
+			}
+		}
+
+		private static void Guard(Action action)
+		{
+			try
+			{
+				action();
+			}
+			catch (Exception ex)
+			{
+				Debug.LogException(ex);
+			}
+		}
+
+		private void OnDestroy()
+		{
+			if (ReSekaiPlayer.Current == (IReSekaiPlayer)this) ReSekaiPlayer.Current = null;
+			Guard(() => Clock?.ReleaseEngineTime());
+			Guard(ReSekaiAudio.Reset);
+			Guard(RestoreGameTarget);
+		}
+	}
+}
