@@ -14,6 +14,13 @@ namespace ReSekai
 		public const bool HasChapters = false;
 		/// <summary>The content's own camera next to the free camera.</summary>
 		public const bool HasOriginalCamera = true;
+		/// <summary>
+		/// Yaw of a camera that sees the performers' faces: the MVs are shot from +z towards -z, the dancers face +z
+		/// (checked on MV 550 and 761). The free camera's presets and the follow camera's views turn with it.
+		/// </summary>
+		public const float FrontYaw = 180f;
+		/// <summary>How the song sounds at other speeds (remote help).</summary>
+		public const string SpeedSound = "0.5、0.75、2 倍有声且音调不变，0.25 倍静音";
 		/// <summary>A stage fade drawn over the picture; the MV's fades are part of its post effects.</summary>
 		public const bool HasStageFade = false;
 		/// <summary>MC lip sync recorded with the sound.</summary>

@@ -24,6 +24,9 @@ namespace Sekai.MVPlayer
 			SuiteUser s = Build(masterDir);
 			Normalize(s);
 			Users.UpdateAll(s);
+			// The game's clock is the server's (TimeUtility.GetCurrentTimestamp = last server date + time since): without one
+			// it reads 1970, and lists filtered by publishedAt (the costume screen's CostumeSelectViewUseCase) come out almost empty.
+			M.SaveSystemData(new SystemResponse { serverDate = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
 		}
 
 		private static SuiteUser Build(string masterDir)

@@ -90,8 +90,8 @@ namespace Sekai.MVPlayer
 		public bool IsVideoRendering => recorder != null && recorder.IsRenderingVideo;
 		public bool IsRecorderBusy => recorder != null && recorder.IsBusy;
 		public bool IsNormalSpeed => Clock == null || Mathf.Approximately(Clock.PlaybackSpeed, 1f);
-		/// <summary>No song audio: rendering video, or playing at a speed the sound driver cannot follow.</summary>
-		public bool IsAudioMutedForRender => IsVideoRendering || !IsNormalSpeed;
+		/// <summary>No song audio: rendering video, or a speed outside the time stretch's 0.5–2 (0.25).</summary>
+		public bool IsAudioMutedForRender => IsVideoRendering || (Clock != null && !BGMPlayer.CanPlayAtSpeed(Clock.PlaybackSpeed));
 
 		public CameraMode ActiveCameraMode
 		{
@@ -313,6 +313,12 @@ namespace Sekai.MVPlayer
 			audioPlaying = false;
 			long t = Clock.CurrentTimeMs;
 			if (IsAudioMutedForRender || t < 0L || t >= Clock.EndMs) return;
+			// Other speeds go through the time stretch, so the song keeps its pitch.
+			if (!sound.BGMPlayer.PrepareIngameSpeed(Clock.PlaybackSpeed))
+			{
+				RefreshAudioMute();
+				return;
+			}
 			sound.PlayIngameBGM(mv.VocalCueName, t / 1000f);
 			audioPlaying = true;
 		}
@@ -414,7 +420,7 @@ namespace Sekai.MVPlayer
 			if (Mathf.Approximately(Clock.PlaybackSpeed, speed)) return;
 			Clock.PlaybackSpeed = speed;
 			RefreshAudioMute();
-			// Also silences the song when leaving normal speed.
+			// Restarted at the new speed (time-stretched), or stopped where it cannot be heard.
 			if (!Clock.IsPaused) RestartSongAudio();
 			else songAudioStale = true;
 			Clock.ApplyEngineTime();

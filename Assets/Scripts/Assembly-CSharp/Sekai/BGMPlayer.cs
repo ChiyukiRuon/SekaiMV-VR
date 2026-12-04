@@ -124,6 +124,51 @@ namespace Sekai
 
 		public bool IsPlayingIngameBGM => ingamePlayer.GetStatus() == global::CriWare.CriAtomExPlayer.Status.Playing;
 
+		// ---- SekaiMV: the song slower or faster with its pitch kept, through CRI's time-stretch DSP on a voice pool of its own
+		// (the way CriAtomMixerBehaviour follows a timeline's speed: ratio 1 / speed, 0.5–2).
+
+		public const uint TimeStretchPoolId = 0x52534B54u;
+		public const float MinStretchSpeed = 0.5f;
+		public const float MaxStretchSpeed = 2f;
+		private static global::CriWare.CriAtomExStandardVoicePool timeStretchPool;
+		private static bool timeStretchFailed;
+
+		/// <summary>The song can be heard at this speed (1, or within the time stretch's range once it works).</summary>
+		public static bool CanPlayAtSpeed(float speed)
+		{
+			return Mathf.Approximately(speed, 1f) || (!timeStretchFailed && speed >= MinStretchSpeed - 0.001f && speed <= MaxStretchSpeed + 0.001f);
+		}
+
+		/// <summary>Sets up the next start of the ingame song for this speed; false (and muted from then on) when it cannot.</summary>
+		public bool PrepareIngameSpeed(float speed)
+		{
+			if (Mathf.Approximately(speed, 1f))
+			{
+				ingamePlayer.SetVoicePoolIdentifier(0u);
+				return true;
+			}
+			if (!CanPlayAtSpeed(speed)) return false;
+			if (timeStretchPool == null)
+			{
+				try
+				{
+					// Twice the songs' 48 kHz: the time stretch needs double the highest sampling rate (CriAtomExStandardVoicePool).
+					timeStretchPool = new global::CriWare.CriAtomExStandardVoicePool(4, 2, 96000, true, TimeStretchPoolId);
+					timeStretchPool.AttachDspTimeStretch();
+				}
+				catch (Exception ex)
+				{
+					Debug.LogException(ex);
+					timeStretchFailed = true;
+					timeStretchPool = null;
+					return false;
+				}
+			}
+			ingamePlayer.SetVoicePoolIdentifier(TimeStretchPoolId);
+			ingamePlayer.SetDspTimeStretchRatio(1f / speed);
+			return true;
+		}
+
 		public bool IsPausedIngameBGM => ingamePlayer.IsPaused();
 
 		public event global::System.Action OnTick1Beat;

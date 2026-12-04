@@ -391,7 +391,21 @@ namespace Sekai.MVPlayer
 			{
 				return;
 			}
+			UseSlots();
 			MVLaunch.RequestCostume(slot);
+		}
+
+		/// <summary>
+		/// Changing who stands where or what they wear means the slots are wanted: with the MV's own members switched on
+		/// the change would not reach the stage.
+		/// </summary>
+		private void UseSlots()
+		{
+			if (!originalMember) return;
+			originalMember = false;
+			PlayerPrefs.SetInt(PrefOriginal, 0);
+			PlayerPrefs.Save();
+			launcher.Status = "已关掉「原版成员」，播放时用这里的角色和服装";
 		}
 
 		private void ClosePicker()
@@ -416,6 +430,10 @@ namespace Sekai.MVPlayer
 			if (!MVDeck.SetSlot(pickSlot, character.id, unit))
 			{
 				launcher.Status = $"出错：{CharacterName(character)}（{UnitName(unit)}）没有可用的卡";
+			}
+			else
+			{
+				UseSlots();
 			}
 			ClosePicker();
 		}

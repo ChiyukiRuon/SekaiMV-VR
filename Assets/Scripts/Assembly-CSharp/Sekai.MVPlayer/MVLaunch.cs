@@ -1,3 +1,4 @@
+using Cysharp.Threading.Tasks;
 using Sekai.Extensions;
 using UnityEngine;
 
@@ -81,8 +82,10 @@ namespace Sekai.MVPlayer
 		/// </summary>
 		private static void Play()
 		{
-			// ScreenLayerMusicVideoConfirm.StartLiveForMVOnlyDeck saves the deck (with DeckView's costume fill) before the launch.
+			// ScreenLayerMusicVideoConfirm.StartLiveForMVOnlyDeck saves the deck (with DeckView's costume fill) before the launch,
+			// costumes picked in the costume screen included (that screen only changes the cached deck).
 			MVDeck.FillCostumes();
+			MVOnlyDeckCacheData.SaveToStorage(MVOnlyDeckCacheData.LoadFromStorage());
 			bool is6MemberMv = MVDeck.Is6MemberMv(MusicId);
 			Users.MusicVideoLiveBootData = new MusicVideoLiveBootData(MusicId, MusicDifficulty.easy.ToString().ToLower(), VocalId, OriginalMember, is6MemberMv);
 			Users.MusicVideoLiveBootData.SetLiveMode(LiveSettingData.LiveModeType.High3D);
@@ -126,8 +129,28 @@ namespace Sekai.MVPlayer
 			ScreenManager.Instance.ShowBackground(ScreenLayerBackground.BackgroundType.Common);
 			ScreenManager.Instance.ClearScreenStack();
 			ScreenManager.Instance.BootArgObject = bootData;
-			ScreenManager.Instance.OnBackUIScreenOverride = _ => BackToPanel();
+			ScreenManager.Instance.OnBackUIScreenOverride = _ => LeaveCostume().Forget();
 			ScreenManager.Instance.PushUIScreen(MenuScreenType.LiveCostumeSelect);
+		}
+
+		/// <summary>
+		/// Back from the costume screen. The game pops it, and its exit (OnExited) destroys the 3D preview and unloads that
+		/// character's bundles; going straight to the panel kept the preview alive across scenes, and every later MV drew
+		/// that character as a black silhouette until a restart. So: the screen's own exit first, then the panel.
+		/// </summary>
+		private static async UniTaskVoid LeaveCostume()
+		{
+			ScreenManager.Instance.OnBackUIScreenOverride = null;
+			await ScreenManager.Instance.RemoveScreenAsync(MenuScreenType.LiveCostumeSelect);
+			// The costume screen only changes the cached deck; the game saves it when the deck screen is left, the panel here.
+			MVOnlyDeckCacheData.SaveToStorage(MVOnlyDeckCacheData.LoadFromStorage());
+			// OnExited destroys the preview without being awaited; its studio removes itself when done.
+			float until = Time.realtimeSinceStartup + 5f;
+			while (Object.FindObjectOfType<CharacterModelRenderStudio>() != null && Time.realtimeSinceStartup < until)
+			{
+				await UniTask.Yield();
+			}
+			BackToPanel();
 		}
 	}
 }
