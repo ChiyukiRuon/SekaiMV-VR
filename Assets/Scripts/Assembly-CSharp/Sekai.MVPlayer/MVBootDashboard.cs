@@ -126,6 +126,16 @@ namespace Sekai.MVPlayer
 			launcher.Status = text;
 		}
 
+		/// <summary>Debug launches skip the online sync and its five resource checks; the cache must already exist.</summary>
+		private static bool FastStart
+		{
+			get
+			{
+				string[] args = Environment.GetCommandLineArgs();
+				return Array.IndexOf(args, "-pcvr-fast") >= 0 || Array.IndexOf(args, "-pcvr-debug") >= 0;
+			}
+		}
+
 		private async UniTaskVoid SyncAsync(bool forceCookie)
 		{
 			await launcher.Run("正在同步", true, ct => SyncCore(forceCookie, ct));
@@ -134,6 +144,17 @@ namespace Sekai.MVPlayer
 		private async UniTask SyncCore(bool forceCookie, CancellationToken ct)
 		{
 			ready = false;
+			if (FastStart && await MVCdn.LoadCachedAsync(SetStatus))
+			{
+				launcher.Net = ReSekaiLauncher.NetState.Offline;
+				launcher.Status = "调试：跳过同步，使用本地缓存";
+				WordingManager.Init();
+				WordingManager.AddMasterWording();
+				MVMock.Use(MVCdn.MasterDir(EnvironmentConfig.VersionData.DataVersion));
+				BuildMusicList();
+				ready = true;
+				return;
+			}
 			bool online = await MVCdn.SyncAsync(forceCookie, SetStatus, ct);
 			if (online)
 			{

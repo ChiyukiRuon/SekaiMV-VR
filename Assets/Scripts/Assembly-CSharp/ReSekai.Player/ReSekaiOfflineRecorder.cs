@@ -255,6 +255,12 @@ namespace ReSekai
 		public void StartRender(long startMs, long endMs, bool useKeyframes = true, ReSekaiQualityProfile quality = null, string outputDirectory = null)
 		{
 			if (IsBusy) return;
+			if (player is Sekai.MVPlayer.MVPlayerController mv && mv.ActiveCameraMode == Sekai.MVPlayer.MVPlayerController.CameraMode.Audience)
+			{
+				LastSucceeded = false;
+				LastResult = "Exit the VR seat before recording (F8)";
+				return;
+			}
 			runOutputRoot = string.IsNullOrEmpty(outputDirectory) ? OutputRoot : outputDirectory;
 			Quality = ReSekaiRenderQuality.Fit(quality ?? ReSekaiRenderQuality.Record, Width, Height);
 			if (endMs - startMs < 100L)

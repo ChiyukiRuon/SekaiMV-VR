@@ -16,6 +16,12 @@ public static class ReSekaiWindowsBuild
 		string destination = Path.GetFullPath(ReSekaiBuild.Arg("-out") ?? $"Build/Windows/{app.Product}.exe");
 		Directory.CreateDirectory(Path.GetDirectoryName(destination));
 
+		Configure();
+		ReSekaiBuild.Build(destination, BuildTarget.StandaloneWindows64);
+	}
+
+	internal static void Configure()
+	{
 		// Mono + OpenGLCore, which the converted GLES3 shaders of the official bundles need.
 		PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.Mono2x);
 		PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
@@ -27,8 +33,6 @@ public static class ReSekaiWindowsBuild
 		PlayerSettings.resizableWindow = true;
 		PlayerSettings.runInBackground = true;
 		PlayerSettings.stripEngineCode = false;
-
-		ReSekaiBuild.Build(destination, BuildTarget.StandaloneWindows64);
 	}
 }
 

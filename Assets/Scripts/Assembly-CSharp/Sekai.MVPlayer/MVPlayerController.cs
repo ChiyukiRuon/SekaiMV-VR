@@ -17,12 +17,37 @@ namespace Sekai.MVPlayer
 	public class MVPlayerController : MonoBehaviour, IReSekaiPlayer
 	{
 		/// <summary>Who places the camera.</summary>
-		public enum CameraMode { Original, Free }
+		public enum CameraMode { Original, Free, Audience }
 
 		private const double AudioRestartThresholdSec = 0.25;
 		private const double AudioIgnoreThresholdSec = 0.012;
 		private const float AudioRestartCooldownSec = 3f;
 		private const long LiveScrubIntervalMs = 120L;
+
+		private PcvrOpenGLAudience glAudience;
+		private CameraMode previousCameraMode;
+		private bool stageCameraWasEnabled;
+
+		internal void SetAudienceOutput(bool active)
+		{
+			if (active)
+			{
+				previousCameraMode = cameraMode;
+				stageCameraWasEnabled = mainCamera.enabled;
+				// The stage monitor samples the MV camera texture, so keep the MV camera rendering its own
+				// target while the audience camera renders the headset view.
+				if (cameraMode == CameraMode.Free) SetCameraMode(CameraMode.Original);
+				cameraMode = CameraMode.Audience;
+				freeCamera.enabled = false;
+				mainCamera.enabled = true;
+			}
+			else if (cameraMode == CameraMode.Audience)
+			{
+				cameraMode = previousCameraMode;
+				if (mainCamera != null) mainCamera.enabled = stageCameraWasEnabled;
+				if (freeCamera != null) freeCamera.enabled = cameraMode == CameraMode.Free;
+			}
+		}
 
 		private MusicVideoController mv;
 		private ReSekaiFrontView frontView;
@@ -231,6 +256,12 @@ namespace Sekai.MVPlayer
 			ApplyQuality(ReSekaiRenderQuality.Preview);
 			LoadingProgress = 1f;
 			Phase = ReSekaiPlayerPhase.Ready;
+			if (PcvrOpenGLAudience.HasArgument("-pcvr-audit")) gameObject.AddComponent<PcvrDiagnostics>().Setup(this);
+			if (PcvrOpenGLAudience.Requested && SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.OpenGLCore)
+			{
+				glAudience = gameObject.AddComponent<PcvrOpenGLAudience>();
+				glAudience.Setup(this);
+			}
 		}
 
 		/// <summary>The end of the song: the game ends the MV when the song audio ends (BaseLiveController.musicLength, the cue length).</summary>
@@ -329,7 +360,7 @@ namespace Sekai.MVPlayer
 
 		private void SetCameraMode(CameraMode mode)
 		{
-			if (freeCamera == null || cameraMode == mode) return;
+			if (cameraMode == CameraMode.Audience || mode == CameraMode.Audience || freeCamera == null || cameraMode == mode) return;
 			if (mode == CameraMode.Free)
 			{
 				// Start where the MV camera is, so switching does not jump.
@@ -545,7 +576,7 @@ namespace Sekai.MVPlayer
 		/// <summary>The current camera as the keyframe at this time (a new one, or the pose of the one already there).</summary>
 		public ReSekaiReplayTimeline.CameraKeyframe CaptureKeyframeAt(long timeMs)
 		{
-			if (Phase != ReSekaiPlayerPhase.Ready || IsRecorderBusy) return null;
+			if (Phase != ReSekaiPlayerPhase.Ready || IsRecorderBusy || cameraMode == CameraMode.Audience) return null;
 			if (cameraMode != CameraMode.Free) SetCameraMode(CameraMode.Free);
 			bool existed = ReplayTimeline.FindAt(timeMs) != null;
 			var kf = ReplayTimeline.AddOrUpdateKeyframe(timeMs, freeCamera.Position, freeCamera.CurrentRotation,
@@ -663,7 +694,7 @@ namespace Sekai.MVPlayer
 
 		private void ApplyDisplayResolution()
 		{
-			if (IsVideoRendering) return;
+			if (IsVideoRendering || cameraMode == CameraMode.Audience) return;
 			int limit = Application.isMobilePlatform ? 1080 : 2160;
 			int height = DisplayHeight > 0 ? DisplayHeight : Mathf.Min(Screen.height, limit);
 			// Keep the window's shape so nothing is cropped or stretched.
@@ -734,6 +765,7 @@ namespace Sekai.MVPlayer
 			if (released) return;
 			released = true;
 			StopAllCoroutines();
+			Guard(() => glAudience?.Leave());
 			// Each part is independent: one failing must not leave the app muted, frozen or in fixed-step time.
 			Guard(() => recorder?.Abort("已退出"));
 			Guard(() => Clock.ReleaseEngineTime());
